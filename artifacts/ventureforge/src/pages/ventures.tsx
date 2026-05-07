@@ -4,11 +4,11 @@ import {
   useCreateVenture,
   useDeleteVenture,
   getListVenturesQueryKey,
+  getGetDashboardQueryKey,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -74,6 +74,7 @@ function CreateVentureDialog({ onClose }: { onClose: () => void }) {
       {
         onSuccess: () => {
           qc.invalidateQueries({ queryKey: getListVenturesQueryKey() });
+          qc.invalidateQueries({ queryKey: getGetDashboardQueryKey() });
           toast({ title: "Venture created", description: `${values.name} is now live in your portfolio.` });
           onClose();
         },
@@ -188,8 +189,10 @@ export default function Ventures() {
       {
         onSuccess: () => {
           qc.invalidateQueries({ queryKey: getListVenturesQueryKey() });
+          qc.invalidateQueries({ queryKey: getGetDashboardQueryKey() });
           toast({ title: "Venture deleted" });
         },
+        onError: () => toast({ title: "Error", description: "Failed to delete venture.", variant: "destructive" }),
       },
     );
   };
@@ -205,7 +208,7 @@ export default function Ventures() {
           <DialogTrigger asChild>
             <Button data-testid="button-new-venture">New Venture</Button>
           </DialogTrigger>
-          <DialogContent className="sm:max-w-lg">
+          <DialogContent className="sm:max-w-lg" key={open ? "open" : "closed"}>
             <DialogHeader>
               <DialogTitle>Create Venture</DialogTitle>
             </DialogHeader>
@@ -275,6 +278,7 @@ export default function Ventures() {
                       variant="ghost"
                       className="h-7 text-xs text-destructive hover:text-destructive"
                       onClick={() => handleDelete(v.id, v.name)}
+                      disabled={deleteVenture.isPending}
                       data-testid={`button-delete-venture-${v.id}`}
                     >
                       Delete

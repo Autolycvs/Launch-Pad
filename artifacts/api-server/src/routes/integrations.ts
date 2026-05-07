@@ -24,7 +24,26 @@ router.post("/integrations", async (req, res): Promise<void> => {
     res.status(400).json({ error: parsed.error.message });
     return;
   }
-  const [integration] = await db.insert(integrationsTable).values(parsed.data).returning();
+
+  const [existing] = await db
+    .select({ id: integrationsTable.id })
+    .from(integrationsTable)
+    .where(eq(integrationsTable.provider, parsed.data.provider));
+
+  if (existing) {
+    res.status(409).json({ error: `Integration for provider "${parsed.data.provider}" already exists. Use PUT to update it.` });
+    return;
+  }
+
+  const [integration] = await db
+    .insert(integrationsTable)
+    .values({
+      ...parsed.data,
+      status: "connected",
+      connectedAt: new Date(),
+    })
+    .returning();
+
   res.status(201).json(stripNulls(integration));
 });
 

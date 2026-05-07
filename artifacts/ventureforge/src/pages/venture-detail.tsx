@@ -8,11 +8,11 @@ import {
   useListTimelineEvents,
   useUpdateVenture,
   getGetVentureQueryKey,
+  getGetDashboardQueryKey,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatDistanceToNow, format } from "date-fns";
@@ -41,36 +41,63 @@ const eventTypeColors: Record<string, string> = {
   note: "bg-muted text-muted-foreground",
 };
 
+const STAGES = ["ideation", "validation", "mvp", "growth", "scale"] as const;
+
 export default function VentureDetail() {
   const [, params] = useRoute("/ventures/:id");
   const id = Number(params?.id);
+  const isValidId = Number.isInteger(id) && id > 0;
   const { toast } = useToast();
   const qc = useQueryClient();
 
   const { data: venture, isLoading } = useGetVenture(id, {
-    query: { enabled: !!id, queryKey: getGetVentureQueryKey(id) },
+    query: { enabled: isValidId },
   });
-  const { data: agents } = useListAgents({ ventureId: id });
-  const { data: memory } = useListMemoryEntries({ ventureId: id });
-  const { data: timeline } = useListTimelineEvents({ ventureId: id });
+  const { data: agents } = useListAgents(
+    { ventureId: id },
+    { query: { enabled: isValidId } },
+  );
+  const { data: memory } = useListMemoryEntries(
+    { ventureId: id },
+    { query: { enabled: isValidId } },
+  );
+  const { data: timeline } = useListTimelineEvents(
+    { ventureId: id },
+    { query: { enabled: isValidId } },
+  );
   const { data: activity } = useGetVentureActivity(id, {
-    query: { enabled: !!id },
+    query: { enabled: isValidId },
   });
 
   const updateVenture = useUpdateVenture();
+  const [stageOpen, setStageOpen] = useState(false);
 
   const handleStageChange = (stage: string) => {
     if (!venture) return;
     updateVenture.mutate(
-      { id: venture.id, data: { stage: stage as any } },
+      { id: venture.id, data: { stage: stage as typeof STAGES[number] } },
       {
         onSuccess: () => {
           qc.invalidateQueries({ queryKey: getGetVentureQueryKey(id) });
-          toast({ title: "Stage updated" });
+          qc.invalidateQueries({ queryKey: getGetDashboardQueryKey() });
+          setStageOpen(false);
+          toast({ title: "Stage updated", description: `Moved to ${stage}.` });
         },
+        onError: () => toast({ title: "Error", description: "Failed to update stage.", variant: "destructive" }),
       },
     );
   };
+
+  if (!isValidId) {
+    return (
+      <div className="p-6 text-center">
+        <p className="text-muted-foreground">Invalid venture ID.</p>
+        <Link href="/ventures">
+          <Button className="mt-4" variant="outline">Back to Ventures</Button>
+        </Link>
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (
@@ -110,16 +137,34 @@ export default function VentureDetail() {
           )}
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
-          <span className={`text-xs px-2 py-1 rounded border capitalize ${stageColors[venture.stage] ?? ""}`}>
-            {venture.stage}
-          </span>
+          <div className="relative">
+            <button
+              onClick={() => setStageOpen((o) => !o)}
+              className={`text-xs px-2 py-1 rounded border capitalize cursor-pointer hover:opacity-80 transition-opacity ${stageColors[venture.stage] ?? ""}`}
+            >
+              {venture.stage}
+            </button>
+            {stageOpen && (
+              <div className="absolute right-0 top-full mt-1 z-10 bg-card border border-border rounded-lg shadow-lg p-1 min-w-[120px]">
+                {STAGES.map((s) => (
+                  <button
+                    key={s}
+                    onClick={() => handleStageChange(s)}
+                    disabled={s === venture.stage || updateVenture.isPending}
+                    className={`w-full text-left text-xs px-2 py-1.5 rounded capitalize hover:bg-muted/60 disabled:opacity-40 disabled:cursor-default transition-colors ${s === venture.stage ? "text-primary font-medium" : ""}`}
+                  >
+                    {s}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <span className="text-xs text-muted-foreground">
             Created {formatDistanceToNow(new Date(venture.createdAt), { addSuffix: true })}
           </span>
         </div>
       </div>
 
-      {/* Meta cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         {[
           { label: "Agents", value: agents?.length ?? 0 },
@@ -148,7 +193,7 @@ export default function VentureDetail() {
           <Card className="border-border/60 bg-card">
             <CardHeader className="flex flex-row items-center justify-between pb-3">
               <CardTitle className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">Agents</CardTitle>
-              <Link href={`/agents?ventureId=${id}`}>
+              <Link href="/agents">
                 <Button size="sm" variant="outline" className="text-xs">Manage Agents</Button>
               </Link>
             </CardHeader>
@@ -178,7 +223,7 @@ export default function VentureDetail() {
           <Card className="border-border/60 bg-card">
             <CardHeader className="flex flex-row items-center justify-between pb-3">
               <CardTitle className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">Memory Layer</CardTitle>
-              <Link href={`/memory?ventureId=${id}`}>
+              <Link href="/memory">
                 <Button size="sm" variant="outline" className="text-xs">Manage Memory</Button>
               </Link>
             </CardHeader>

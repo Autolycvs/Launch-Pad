@@ -1,19 +1,19 @@
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 import {
   useListAgents,
   useCreateAgent,
-  useRunAgent,
   useGetSwarmStatus,
   useListVentures,
   getListAgentsQueryKey,
   getGetSwarmStatusQueryKey,
+  getGetDashboardQueryKey,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
 import {
   Dialog,
   DialogContent,
@@ -37,7 +37,7 @@ import { formatDistanceToNow } from "date-fns";
 
 const agentStatusColors: Record<string, string> = {
   idle: "bg-muted/60 text-muted-foreground",
-  running: "bg-blue-500/20 text-blue-300",
+  running: "bg-blue-500/20 text-blue-300 agent-pulse",
   completed: "bg-green-500/20 text-green-300",
   error: "bg-red-500/20 text-red-300",
 };
@@ -75,10 +75,14 @@ function CreateAgentDialog({ onClose }: { onClose: () => void }) {
         onSuccess: () => {
           qc.invalidateQueries({ queryKey: getListAgentsQueryKey() });
           qc.invalidateQueries({ queryKey: getGetSwarmStatusQueryKey() });
+          qc.invalidateQueries({ queryKey: getGetDashboardQueryKey() });
           toast({ title: "Agent deployed", description: `${values.name} is now in the swarm.` });
           onClose();
         },
-        onError: () => toast({ title: "Error", description: "Failed to create agent.", variant: "destructive" }),
+        onError: (err: unknown) => {
+          const msg = (err as { message?: string })?.message ?? "Failed to create agent.";
+          toast({ title: "Error", description: msg, variant: "destructive" });
+        },
       },
     );
   };
@@ -167,49 +171,173 @@ function CreateAgentDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
-function RunAgentDialog({ agentId, agentName, onClose }: { agentId: number; agentName: string; onClose: () => void }) {
+function RunAgentDialog({
+  agentId,
+  agentName,
+  agentStatus,
+  onClose,
+}: {
+  agentId: number;
+  agentName: string;
+  agentStatus: string;
+  onClose: () => void;
+}) {
   const qc = useQueryClient();
   const { toast } = useToast();
-  const runAgent = useRunAgent();
   const [prompt, setPrompt] = useState("");
-  const [output, setOutput] = useState<string | null>(null);
+  const [streamedOutput, setStreamedOutput] = useState<string | null>(null);
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [isDone, setIsDone] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const outputRef = useRef<HTMLDivElement>(null);
 
-  const handleRun = () => {
-    if (!prompt.trim()) return;
-    setOutput(null);
-    runAgent.mutate(
-      { id: agentId, data: { prompt } },
-      {
-        onSuccess: (result) => {
-          setOutput(result.output);
-          qc.invalidateQueries({ queryKey: getListAgentsQueryKey() });
-          qc.invalidateQueries({ queryKey: getGetSwarmStatusQueryKey() });
-        },
-        onError: () => toast({ title: "Agent failed", description: "The agent encountered an error.", variant: "destructive" }),
-      },
-    );
+  useEffect(() => {
+    if (outputRef.current && isStreaming) {
+      outputRef.current.scrollTop = outputRef.current.scrollHeight;
+    }
+  }, [streamedOutput, isStreaming]);
+
+  const handleRun = async () => {
+    if (!prompt.trim() || isStreaming) return;
+
+    setStreamedOutput("");
+    setIsStreaming(true);
+    setIsDone(false);
+
+    const abort = new AbortController();
+    abortRef.current = abort;
+
+    try {
+      const response = await fetch(`/api/agents/${agentId}/run/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt }),
+        signal: abort.signal,
+      });
+
+      if (!response.ok) {
+        const errBody = await response.json().catch(() => ({}));
+        throw new Error((errBody as { error?: string }).error ?? `HTTP ${response.status}`);
+      }
+
+      if (!response.body) throw new Error("No response body from server");
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+
+        for (const line of lines) {
+          if (!line.startsWith("data: ")) continue;
+          const raw = line.slice(6).trim();
+          if (!raw) continue;
+          try {
+            const parsed = JSON.parse(raw) as {
+              token?: string;
+              done?: boolean;
+              error?: string;
+              cancelled?: boolean;
+            };
+            if (parsed.token) setStreamedOutput((prev) => (prev ?? "") + parsed.token);
+            if (parsed.done) setIsDone(true);
+            if (parsed.cancelled) {
+              setIsDone(false);
+              break;
+            }
+            if (parsed.error) throw new Error(parsed.error);
+          } catch {
+          }
+        }
+      }
+
+      qc.invalidateQueries({ queryKey: getListAgentsQueryKey() });
+      qc.invalidateQueries({ queryKey: getGetSwarmStatusQueryKey() });
+      qc.invalidateQueries({ queryKey: getGetDashboardQueryKey() });
+    } catch (err: unknown) {
+      const isAbort = (err as Error)?.name === "AbortError";
+      if (!isAbort) {
+        const msg = (err as Error)?.message ?? "The agent encountered an error.";
+        toast({ title: "Agent failed", description: msg, variant: "destructive" });
+        qc.invalidateQueries({ queryKey: getListAgentsQueryKey() });
+        qc.invalidateQueries({ queryKey: getGetSwarmStatusQueryKey() });
+      }
+    } finally {
+      setIsStreaming(false);
+      abortRef.current = null;
+    }
   };
+
+  const handleCancel = () => {
+    abortRef.current?.abort();
+  };
+
+  const alreadyRunning = agentStatus === "running" && !isStreaming;
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-muted-foreground">Send a strategic prompt to <span className="text-foreground font-medium">{agentName}</span>.</p>
+      <p className="text-sm text-muted-foreground">
+        Send a strategic prompt to <span className="text-foreground font-medium">{agentName}</span>.
+      </p>
+
+      {alreadyRunning && (
+        <div className="flex items-center gap-2 p-3 bg-blue-500/10 border border-blue-500/20 rounded-lg">
+          <span className="w-2 h-2 rounded-full bg-blue-400 animate-pulse flex-shrink-0" />
+          <p className="text-sm text-blue-300">This agent is currently running. Wait for it to finish before sending a new prompt.</p>
+        </div>
+      )}
+
       <Textarea
         placeholder="e.g. Analyze our go-to-market strategy for the B2B SaaS segment..."
         rows={4}
         value={prompt}
         onChange={(e) => setPrompt(e.target.value)}
+        disabled={isStreaming || alreadyRunning}
         data-testid="textarea-agent-prompt"
       />
+
       <div className="flex justify-end gap-2">
-        <Button variant="outline" onClick={onClose}>Cancel</Button>
-        <Button onClick={handleRun} disabled={runAgent.isPending || !prompt.trim()} data-testid="button-run-agent">
-          {runAgent.isPending ? "Running..." : "Run Agent"}
+        {isStreaming ? (
+          <Button variant="outline" onClick={handleCancel}>Cancel Run</Button>
+        ) : (
+          <Button variant="outline" onClick={onClose}>Close</Button>
+        )}
+        <Button
+          onClick={handleRun}
+          disabled={isStreaming || !prompt.trim() || alreadyRunning}
+          data-testid="button-run-agent"
+        >
+          {isStreaming ? (
+            <span className="flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-current animate-pulse" />
+              Thinking...
+            </span>
+          ) : "Run Agent"}
         </Button>
       </div>
-      {output && (
-        <div className="mt-4 p-4 bg-muted/30 border border-border/50 rounded-lg">
-          <p className="text-xs text-muted-foreground font-semibold mb-2 uppercase tracking-wider">Agent Output</p>
-          <div className="text-sm whitespace-pre-wrap leading-relaxed">{output}</div>
+
+      {streamedOutput !== null && (
+        <div
+          ref={outputRef}
+          className="mt-2 p-4 bg-muted/30 border border-border/50 rounded-lg max-h-72 overflow-y-auto"
+        >
+          <p className="text-xs text-muted-foreground font-semibold mb-2 uppercase tracking-wider flex items-center gap-2">
+            Agent Output
+            {isStreaming && <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse" />}
+            {isDone && <span className="text-green-400 normal-case font-normal tracking-normal text-xs">Complete</span>}
+          </p>
+          <div className="text-sm whitespace-pre-wrap leading-relaxed font-mono">
+            {streamedOutput}
+            {isStreaming && (
+              <span className="inline-block w-0.5 h-[1em] bg-primary animate-pulse ml-0.5 align-text-bottom" />
+            )}
+          </div>
         </div>
       )}
     </div>
@@ -218,7 +346,7 @@ function RunAgentDialog({ agentId, agentName, onClose }: { agentId: number; agen
 
 export default function Agents() {
   const [createOpen, setCreateOpen] = useState(false);
-  const [runAgentId, setRunAgentId] = useState<{ id: number; name: string } | null>(null);
+  const [runAgent, setRunAgent] = useState<{ id: number; name: string; status: string } | null>(null);
   const { data: agents, isLoading } = useListAgents();
   const { data: swarm } = useGetSwarmStatus();
 
@@ -229,18 +357,17 @@ export default function Agents() {
           <h1 className="text-2xl font-bold tracking-tight">Agent Swarm</h1>
           <p className="text-muted-foreground text-sm mt-1">SwaaS — Strategy, Ops, and Market Testing agents</p>
         </div>
-        <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <Dialog open={createOpen} onOpenChange={(o) => { if (!o) setCreateOpen(false); else setCreateOpen(true); }}>
           <DialogTrigger asChild>
             <Button data-testid="button-deploy-new-agent">Deploy Agent</Button>
           </DialogTrigger>
-          <DialogContent>
+          <DialogContent key={createOpen ? "open" : "closed"}>
             <DialogHeader><DialogTitle>Deploy New Agent</DialogTitle></DialogHeader>
             <CreateAgentDialog onClose={() => setCreateOpen(false)} />
           </DialogContent>
         </Dialog>
       </div>
 
-      {/* Swarm Status */}
       {swarm && (
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
           {[
@@ -260,7 +387,6 @@ export default function Agents() {
         </div>
       )}
 
-      {/* Agents List */}
       {isLoading ? (
         <div className="space-y-3">
           {[...Array(4)].map((_, i) => <Skeleton key={i} className="h-24 w-full" />)}
@@ -299,7 +425,7 @@ export default function Agents() {
                   </span>
                 </div>
                 {agent.lastOutput && (
-                  <div className="mt-3 p-2.5 bg-muted/20 rounded text-xs text-muted-foreground line-clamp-3">
+                  <div className="mt-3 p-2.5 bg-muted/20 rounded text-xs text-muted-foreground line-clamp-3 font-mono">
                     {agent.lastOutput}
                   </div>
                 )}
@@ -307,10 +433,16 @@ export default function Agents() {
                   <Button
                     size="sm"
                     className="text-xs"
-                    onClick={() => setRunAgentId({ id: agent.id, name: agent.name })}
+                    disabled={agent.status === "running"}
+                    onClick={() => setRunAgent({ id: agent.id, name: agent.name, status: agent.status })}
                     data-testid={`button-run-agent-${agent.id}`}
                   >
-                    Run Agent
+                    {agent.status === "running" ? (
+                      <span className="flex items-center gap-1.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />
+                        Running
+                      </span>
+                    ) : "Run Agent"}
                   </Button>
                 </div>
               </CardContent>
@@ -319,17 +451,17 @@ export default function Agents() {
         </div>
       )}
 
-      {/* Run Agent Dialog */}
-      <Dialog open={!!runAgentId} onOpenChange={(o) => !o && setRunAgentId(null)}>
-        <DialogContent className="sm:max-w-lg">
+      <Dialog open={!!runAgent} onOpenChange={(o) => !o && setRunAgent(null)}>
+        <DialogContent className="sm:max-w-lg" key={runAgent?.id ?? "none"}>
           <DialogHeader>
             <DialogTitle>Run Agent</DialogTitle>
           </DialogHeader>
-          {runAgentId && (
+          {runAgent && (
             <RunAgentDialog
-              agentId={runAgentId.id}
-              agentName={runAgentId.name}
-              onClose={() => setRunAgentId(null)}
+              agentId={runAgent.id}
+              agentName={runAgent.name}
+              agentStatus={runAgent.status}
+              onClose={() => setRunAgent(null)}
             />
           )}
         </DialogContent>

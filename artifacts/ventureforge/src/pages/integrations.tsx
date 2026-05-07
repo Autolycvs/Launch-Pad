@@ -5,6 +5,7 @@ import {
   useUpdateIntegration,
   useDeleteIntegration,
   getListIntegrationsQueryKey,
+  getGetDashboardQueryKey,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent } from "@/components/ui/card";
@@ -39,43 +40,82 @@ export default function Integrations() {
   const updateIntegration = useUpdateIntegration();
   const deleteIntegration = useDeleteIntegration();
 
-  const connectedProviders = new Set(integrations?.map((i) => i.provider) ?? []);
+  const [loadingProvider, setLoadingProvider] = useState<string | null>(null);
+
+  const getIntegrationByProvider = (provider: string) =>
+    integrations?.find((i) => i.provider === provider);
+
+  const invalidate = () => {
+    qc.invalidateQueries({ queryKey: getListIntegrationsQueryKey() });
+    qc.invalidateQueries({ queryKey: getGetDashboardQueryKey() });
+  };
 
   const handleConnect = (provider: string) => {
     const meta = providerMeta[provider];
-    createIntegration.mutate(
-      { data: { name: meta?.label ?? provider, provider: provider as any, description: meta?.description } },
-      {
-        onSuccess: (integration) => {
-          updateIntegration.mutate(
-            { id: integration.id, data: { status: "connected" } },
-            {
-              onSuccess: () => {
-                qc.invalidateQueries({ queryKey: getListIntegrationsQueryKey() });
-                toast({ title: "Integration connected", description: `${meta?.label} is now connected.` });
-              },
-            },
-          );
+    const existing = getIntegrationByProvider(provider);
+    setLoadingProvider(provider);
+
+    if (existing) {
+      updateIntegration.mutate(
+        { id: existing.id, data: { status: "connected" } },
+        {
+          onSuccess: () => {
+            invalidate();
+            toast({ title: "Integration connected", description: `${meta?.label ?? provider} is now connected.` });
+          },
+          onError: () => toast({ title: "Error", description: "Failed to connect.", variant: "destructive" }),
+          onSettled: () => setLoadingProvider(null),
         },
-        onError: () => toast({ title: "Error", description: "Failed to connect.", variant: "destructive" }),
-      },
-    );
+      );
+    } else {
+      createIntegration.mutate(
+        { data: { name: meta?.label ?? provider, provider: provider as typeof ALL_PROVIDERS[number], description: meta?.description } },
+        {
+          onSuccess: () => {
+            invalidate();
+            toast({ title: "Integration connected", description: `${meta?.label ?? provider} is now connected.` });
+          },
+          onError: (err: unknown) => {
+            const msg = (err as { message?: string })?.message ?? "Failed to connect.";
+            toast({ title: "Error", description: msg, variant: "destructive" });
+          },
+          onSettled: () => setLoadingProvider(null),
+        },
+      );
+    }
   };
 
-  const handleDisconnect = (id: number, name: string) => {
+  const handleDisconnect = (id: number, provider: string) => {
+    const meta = providerMeta[provider];
+    setLoadingProvider(provider);
     updateIntegration.mutate(
       { id, data: { status: "disconnected" } },
       {
         onSuccess: () => {
-          qc.invalidateQueries({ queryKey: getListIntegrationsQueryKey() });
-          toast({ title: `${name} disconnected` });
+          invalidate();
+          toast({ title: `${meta?.label ?? provider} disconnected` });
         },
+        onError: () => toast({ title: "Error", description: "Failed to disconnect.", variant: "destructive" }),
+        onSettled: () => setLoadingProvider(null),
       },
     );
   };
 
-  const getIntegrationByProvider = (provider: string) =>
-    integrations?.find((i) => i.provider === provider);
+  const handleDelete = (id: number, provider: string) => {
+    const meta = providerMeta[provider];
+    setLoadingProvider(provider);
+    deleteIntegration.mutate(
+      { id },
+      {
+        onSuccess: () => {
+          invalidate();
+          toast({ title: `${meta?.label ?? provider} removed` });
+        },
+        onError: () => toast({ title: "Error", description: "Failed to remove integration.", variant: "destructive" }),
+        onSettled: () => setLoadingProvider(null),
+      },
+    );
+  };
 
   return (
     <div className="p-6 space-y-6 max-w-7xl mx-auto">
@@ -107,6 +147,8 @@ export default function Integrations() {
             const meta = providerMeta[provider];
             const existing = getIntegrationByProvider(provider);
             const isConnected = existing?.status === "connected";
+            const isDisconnected = existing && !isConnected;
+            const isBusy = loadingProvider === provider;
 
             return (
               <Card
@@ -129,20 +171,34 @@ export default function Integrations() {
                     <h3 className="font-semibold text-sm">{meta?.label ?? provider}</h3>
                     <p className="text-xs text-muted-foreground mt-1 leading-relaxed">{meta?.description}</p>
                   </div>
-                  <Button
-                    size="sm"
-                    variant={isConnected ? "outline" : "default"}
-                    className="w-full text-xs"
-                    onClick={() =>
-                      isConnected && existing
-                        ? handleDisconnect(existing.id, meta?.label ?? provider)
-                        : handleConnect(provider)
-                    }
-                    disabled={createIntegration.isPending || updateIntegration.isPending}
-                    data-testid={`button-${isConnected ? "disconnect" : "connect"}-${provider}`}
-                  >
-                    {isConnected ? "Disconnect" : "Connect"}
-                  </Button>
+                  <div className="flex flex-col gap-1.5">
+                    <Button
+                      size="sm"
+                      variant={isConnected ? "outline" : "default"}
+                      className="w-full text-xs"
+                      disabled={isBusy}
+                      onClick={() =>
+                        isConnected && existing
+                          ? handleDisconnect(existing.id, provider)
+                          : handleConnect(provider)
+                      }
+                      data-testid={`button-${isConnected ? "disconnect" : "connect"}-${provider}`}
+                    >
+                      {isBusy ? "..." : isConnected ? "Disconnect" : "Connect"}
+                    </Button>
+                    {isDisconnected && existing && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="w-full text-xs text-destructive hover:text-destructive"
+                        disabled={isBusy}
+                        onClick={() => handleDelete(existing.id, provider)}
+                        data-testid={`button-remove-${provider}`}
+                      >
+                        Remove
+                      </Button>
+                    )}
+                  </div>
                 </CardContent>
               </Card>
             );

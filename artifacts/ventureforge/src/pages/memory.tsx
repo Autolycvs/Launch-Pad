@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useState, useDeferredValue } from "react";
 import {
   useListMemoryEntries,
   useCreateMemoryEntry,
   useDeleteMemoryEntry,
   useListVentures,
   getListMemoryEntriesQueryKey,
+  getGetDashboardQueryKey,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent } from "@/components/ui/card";
@@ -68,6 +69,7 @@ function CreateMemoryDialog({ onClose }: { onClose: () => void }) {
       {
         onSuccess: () => {
           qc.invalidateQueries({ queryKey: getListMemoryEntriesQueryKey() });
+          qc.invalidateQueries({ queryKey: getGetDashboardQueryKey() });
           toast({ title: "Memory stored", description: "Entry added to the venture memory layer." });
           onClose();
         },
@@ -178,14 +180,13 @@ function CreateMemoryDialog({ onClose }: { onClose: () => void }) {
 
 export default function Memory() {
   const [open, setOpen] = useState(false);
-  const [search, setSearch] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const search = useDeferredValue(searchInput);
   const qc = useQueryClient();
   const { toast } = useToast();
 
-  const { data: entries, isLoading } = useListMemoryEntries(
-    search ? { search } : {},
-    { query: { queryKey: getListMemoryEntriesQueryKey(search ? { search } : {}) } },
-  );
+  const searchParams = search ? { search } : undefined;
+  const { data: entries, isLoading } = useListMemoryEntries(searchParams);
   const deleteEntry = useDeleteMemoryEntry();
 
   const handleDelete = (id: number) => {
@@ -195,8 +196,10 @@ export default function Memory() {
       {
         onSuccess: () => {
           qc.invalidateQueries({ queryKey: getListMemoryEntriesQueryKey() });
+          qc.invalidateQueries({ queryKey: getGetDashboardQueryKey() });
           toast({ title: "Memory entry deleted" });
         },
+        onError: () => toast({ title: "Error", description: "Failed to delete entry.", variant: "destructive" }),
       },
     );
   };
@@ -212,7 +215,7 @@ export default function Memory() {
           <DialogTrigger asChild>
             <Button data-testid="button-store-new-memory">Store Memory</Button>
           </DialogTrigger>
-          <DialogContent className="sm:max-w-lg">
+          <DialogContent className="sm:max-w-lg" key={open ? "open" : "closed"}>
             <DialogHeader><DialogTitle>Store Memory Entry</DialogTitle></DialogHeader>
             <CreateMemoryDialog onClose={() => setOpen(false)} />
           </DialogContent>
@@ -222,8 +225,8 @@ export default function Memory() {
       <div className="max-w-sm">
         <Input
           placeholder="Search memory..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          value={searchInput}
+          onChange={(e) => setSearchInput(e.target.value)}
           type="search"
           data-testid="input-memory-search"
         />
@@ -236,9 +239,11 @@ export default function Memory() {
       ) : entries?.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-24 text-center">
           <div className="w-16 h-16 rounded-2xl bg-primary/10 flex items-center justify-center mb-4 text-2xl text-primary font-bold">M</div>
-          <h3 className="text-lg font-semibold">No memory entries</h3>
-          <p className="text-muted-foreground text-sm mt-1 max-w-xs">Store strategic context, decisions, and insights for your ventures.</p>
-          <Button className="mt-4" onClick={() => setOpen(true)}>Store First Memory</Button>
+          <h3 className="text-lg font-semibold">{search ? "No results found" : "No memory entries"}</h3>
+          <p className="text-muted-foreground text-sm mt-1 max-w-xs">
+            {search ? `No entries match "${search}". Try a different search term.` : "Store strategic context, decisions, and insights for your ventures."}
+          </p>
+          {!search && <Button className="mt-4" onClick={() => setOpen(true)}>Store First Memory</Button>}
         </div>
       ) : (
         <div className="space-y-3">
@@ -270,6 +275,7 @@ export default function Memory() {
                     variant="ghost"
                     className="opacity-0 group-hover:opacity-100 transition-opacity text-destructive hover:text-destructive text-xs h-7 flex-shrink-0"
                     onClick={() => handleDelete(entry.id)}
+                    disabled={deleteEntry.isPending}
                     data-testid={`button-delete-memory-${entry.id}`}
                   >
                     Delete

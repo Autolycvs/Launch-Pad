@@ -4,6 +4,7 @@ import {
   useCreateTimelineEvent,
   useListVentures,
   getListTimelineEventsQueryKey,
+  getGetDashboardQueryKey,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent } from "@/components/ui/card";
@@ -48,6 +49,14 @@ const eventTypeLabels: Record<string, string> = {
   note: "Note",
 };
 
+const dotColors: Record<string, string> = {
+  milestone: "bg-green-400",
+  decision: "bg-violet-400",
+  agent_run: "bg-blue-400",
+  integration: "bg-orange-400",
+  note: "bg-muted-foreground",
+};
+
 const createSchema = z.object({
   ventureId: z.number({ required_error: "Select a venture" }),
   eventType: z.enum(["decision", "milestone", "agent_run", "integration", "note"]),
@@ -70,10 +79,11 @@ function CreateEventDialog({ onClose }: { onClose: () => void }) {
 
   const onSubmit = (values: CreateForm) => {
     createEvent.mutate(
-      { data: { ...values, occurredAt: new Date().toISOString() } },
+      { data: { ...values, occurredAt: new Date().toISOString() as unknown as Date } },
       {
         onSuccess: () => {
           qc.invalidateQueries({ queryKey: getListTimelineEventsQueryKey() });
+          qc.invalidateQueries({ queryKey: getGetDashboardQueryKey() });
           toast({ title: "Event recorded", description: "Timeline event saved." });
           onClose();
         },
@@ -194,7 +204,7 @@ export default function Timeline() {
           <DialogTrigger asChild>
             <Button data-testid="button-record-event-new">Record Event</Button>
           </DialogTrigger>
-          <DialogContent className="sm:max-w-lg">
+          <DialogContent className="sm:max-w-lg" key={open ? "open" : "closed"}>
             <DialogHeader><DialogTitle>Record Timeline Event</DialogTitle></DialogHeader>
             <CreateEventDialog onClose={() => setOpen(false)} />
           </DialogContent>
@@ -233,7 +243,7 @@ export default function Timeline() {
           <div className="space-y-5">
             {filtered?.map((event) => (
               <div key={event.id} className="relative" data-testid={`timeline-event-${event.id}`}>
-                <div className={`absolute -left-[1.45rem] w-3 h-3 rounded-full border-2 border-background mt-2 ${event.eventType === "milestone" ? "bg-green-400" : event.eventType === "decision" ? "bg-violet-400" : event.eventType === "agent_run" ? "bg-blue-400" : event.eventType === "integration" ? "bg-orange-400" : "bg-muted-foreground"}`} />
+                <div className={`absolute -left-[1.45rem] w-3 h-3 rounded-full border-2 border-background mt-2 ${dotColors[event.eventType] ?? "bg-muted-foreground"}`} />
                 <Card className="border-border/60 bg-card ml-2">
                   <CardContent className="p-4">
                     <div className="flex items-start justify-between gap-3">

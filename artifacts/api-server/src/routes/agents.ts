@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
 import { eq, desc } from "drizzle-orm";
-import { db, agentsTable } from "@workspace/db";
+import { db, agentsTable, timelineEventsTable, venturesTable } from "@workspace/db";
 import {
   CreateAgentBody,
   UpdateAgentBody,
@@ -78,6 +78,13 @@ router.post("/agents", async (req, res): Promise<void> => {
     res.status(400).json({ error: parsed.error.message });
     return;
   }
+
+  const [venture] = await db.select({ id: venturesTable.id }).from(venturesTable).where(eq(venturesTable.id, parsed.data.ventureId));
+  if (!venture) {
+    res.status(404).json({ error: "Venture not found" });
+    return;
+  }
+
   const [agent] = await db.insert(agentsTable).values(parsed.data).returning();
   res.status(201).json(GetAgentResponse.parse(stripNulls(agent)));
 });
@@ -115,6 +122,20 @@ router.put("/agents/:id", async (req, res): Promise<void> => {
   res.json(UpdateAgentResponse.parse(stripNulls(agent)));
 });
 
+router.delete("/agents/:id", async (req, res): Promise<void> => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: "Invalid agent id" });
+    return;
+  }
+  const [deleted] = await db.delete(agentsTable).where(eq(agentsTable.id, id)).returning({ id: agentsTable.id });
+  if (!deleted) {
+    res.status(404).json({ error: "Agent not found" });
+    return;
+  }
+  res.sendStatus(204);
+});
+
 router.post("/agents/:id/run", async (req, res): Promise<void> => {
   const params = RunAgentParams.safeParse({ id: Number(req.params.id) });
   if (!params.success) {
@@ -130,6 +151,10 @@ router.post("/agents/:id/run", async (req, res): Promise<void> => {
   const [agent] = await db.select().from(agentsTable).where(eq(agentsTable.id, params.data.id));
   if (!agent) {
     res.status(404).json({ error: "Agent not found" });
+    return;
+  }
+  if (agent.status === "running") {
+    res.status(409).json({ error: "Agent is already running" });
     return;
   }
 
@@ -155,6 +180,14 @@ router.post("/agents/:id/run", async (req, res): Promise<void> => {
       .set({ status: "completed", lastOutput: output, lastRunAt: new Date() })
       .where(eq(agentsTable.id, agent.id));
 
+    await db.insert(timelineEventsTable).values({
+      ventureId: agent.ventureId,
+      eventType: "agent_run",
+      title: `${agent.name} completed a run`,
+      description: parsed.data.prompt.slice(0, 200),
+      occurredAt: new Date(),
+    });
+
     res.json(
       RunAgentResponse.parse({
         agentId: agent.id,
@@ -167,6 +200,108 @@ router.post("/agents/:id/run", async (req, res): Promise<void> => {
   } catch (err) {
     await db.update(agentsTable).set({ status: "error" }).where(eq(agentsTable.id, agent.id));
     throw err;
+  }
+});
+
+router.post("/agents/:id/run/stream", async (req, res): Promise<void> => {
+  const params = RunAgentParams.safeParse({ id: Number(req.params.id) });
+  if (!params.success) {
+    res.status(400).json({ error: params.error.message });
+    return;
+  }
+  const parsed = RunAgentBody.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.message });
+    return;
+  }
+
+  const [agent] = await db.select().from(agentsTable).where(eq(agentsTable.id, params.data.id));
+  if (!agent) {
+    res.status(404).json({ error: "Agent not found" });
+    return;
+  }
+  if (agent.status === "running") {
+    res.status(409).json({ error: "Agent is already running" });
+    return;
+  }
+
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders();
+
+  const sendEvent = (data: object) => {
+    res.write(`data: ${JSON.stringify(data)}\n\n`);
+  };
+
+  const abort = new AbortController();
+  let clientDisconnected = false;
+  req.on("close", () => {
+    clientDisconnected = true;
+    abort.abort();
+  });
+
+  await db.update(agentsTable).set({ status: "running", lastRunAt: new Date() }).where(eq(agentsTable.id, agent.id));
+
+  const startTime = Date.now();
+  let fullOutput = "";
+
+  try {
+    const systemPrompt = AGENT_SYSTEM_PROMPTS[agent.type] ?? AGENT_SYSTEM_PROMPTS.strategy;
+    const stream = await openai.chat.completions.create(
+      {
+        model: "gpt-5.2",
+        max_completion_tokens: 4096,
+        stream: true,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: parsed.data.prompt },
+        ],
+      },
+      { signal: abort.signal },
+    );
+
+    for await (const chunk of stream) {
+      const token = chunk.choices[0]?.delta?.content ?? "";
+      if (token) {
+        fullOutput += token;
+        sendEvent({ token });
+      }
+    }
+
+    const duration = Date.now() - startTime;
+
+    await db
+      .update(agentsTable)
+      .set({ status: "completed", lastOutput: fullOutput, lastRunAt: new Date() })
+      .where(eq(agentsTable.id, agent.id));
+
+    await db.insert(timelineEventsTable).values({
+      ventureId: agent.ventureId,
+      eventType: "agent_run",
+      title: `${agent.name} completed a run`,
+      description: parsed.data.prompt.slice(0, 200),
+      occurredAt: new Date(),
+    });
+
+    sendEvent({ done: true, duration });
+    res.end();
+  } catch (err: unknown) {
+    const isAbort = (err as Error)?.name === "AbortError" || abort.signal.aborted;
+    if (isAbort) {
+      if (!clientDisconnected) {
+        await db.update(agentsTable).set({ status: "idle" }).where(eq(agentsTable.id, agent.id));
+        sendEvent({ cancelled: true });
+        res.end();
+      } else {
+        await db.update(agentsTable).set({ status: "idle" }).where(eq(agentsTable.id, agent.id));
+      }
+    } else {
+      await db.update(agentsTable).set({ status: "error" }).where(eq(agentsTable.id, agent.id));
+      sendEvent({ error: (err as Error)?.message ?? "Agent run failed" });
+      res.end();
+    }
   }
 });
 
