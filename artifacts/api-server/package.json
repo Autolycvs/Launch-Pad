@@ -17,6 +17,7 @@
     "drizzle-orm": "catalog:",
     "express": "^5",
     "openai": "^6.36.0",
+    "openid-client": "^6.8.4",
     "pino": "^9",
     "pino-http": "^10"
   },

@@ -1,5 +1,7 @@
 import { Router, type IRouter } from "express";
+import { requireAuth } from "../middlewares/requireAuth";
 import healthRouter from "./health";
+import authRouter from "./auth";
 import dashboardRouter from "./dashboard";
 import venturesRouter from "./ventures";
 import agentsRouter from "./agents";
@@ -11,6 +13,10 @@ import blueprintsRouter from "./blueprints";
 const router: IRouter = Router();
 
 router.use(healthRouter);
+router.use(authRouter);
+
+router.use(requireAuth);
+
 router.use(dashboardRouter);
 router.use(venturesRouter);
 router.use(agentsRouter);

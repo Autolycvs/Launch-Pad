@@ -12,6 +12,7 @@ import Timeline from "@/pages/timeline";
 import Integrations from "@/pages/integrations";
 import Blueprints from "@/pages/blueprints";
 import NotFound from "@/pages/not-found";
+import { useAuth } from "@workspace/replit-auth-web";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -22,7 +23,47 @@ const queryClient = new QueryClient({
   },
 });
 
+function LoginScreen() {
+  const { login } = useAuth();
+  return (
+    <div className="flex h-screen items-center justify-center bg-background">
+      <div className="flex flex-col items-center gap-6 text-center px-6">
+        <div className="w-14 h-14 rounded-2xl bg-primary flex items-center justify-center">
+          <span className="text-xl font-black text-primary-foreground">VF</span>
+        </div>
+        <div className="space-y-2">
+          <h1 className="text-2xl font-bold tracking-tight">VentureForge</h1>
+          <p className="text-sm text-muted-foreground max-w-xs">
+            Strategic OS for Builders — AI agents, memory layers, and tactical timelines for founders.
+          </p>
+        </div>
+        <button
+          onClick={login}
+          className="px-6 py-2.5 rounded-lg bg-primary text-primary-foreground text-sm font-semibold hover:bg-primary/90 transition-colors"
+          data-testid="button-login"
+        >
+          Log in to VentureForge
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function AppLayout() {
+  const { isLoading, isAuthenticated } = useAuth();
+
+  if (isLoading) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-background">
+        <div className="w-6 h-6 rounded-full border-2 border-primary border-t-transparent animate-spin" />
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return <LoginScreen />;
+  }
+
   return (
     <div className="flex h-screen overflow-hidden bg-background">
       <Sidebar />
