@@ -62,6 +62,8 @@ export async function authMiddleware(
     return this.user != null;
   } as Request["isAuthenticated"];
 
+  // getSessionId now verifies the HMAC signature before returning the raw SID.
+  // Tampered or unsigned cookies are silently ignored here.
   const sid = getSessionId(req);
   if (!sid) {
     next();
@@ -70,14 +72,16 @@ export async function authMiddleware(
 
   const session = await getSession(sid);
   if (!session?.user?.id) {
-    await clearSession(res, sid);
+    // The signed SID is valid but has no matching DB row (expired + cleaned,
+    // or deleted on logout). Clear the stale cookie.
+    res.clearCookie("sid", { path: "/" });
     next();
     return;
   }
 
   const refreshed = await refreshIfExpired(sid, session);
   if (!refreshed) {
-    await clearSession(res, sid);
+    res.clearCookie("sid", { path: "/" });
     next();
     return;
   }

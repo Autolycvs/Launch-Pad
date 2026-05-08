@@ -42,6 +42,7 @@ pnpm --filter @workspace/ventureforge run dev    # Frontend on port 18612
 | Variable | Where set | Description |
 |---|---|---|
 | `DATABASE_URL` | Replit Database secret | PostgreSQL connection string. Server hard-crashes if missing. |
+| `SESSION_SECRET` | Replit Secret | 256-bit random value used to HMAC-sign session cookies. Server hard-crashes if missing. Generate with: `openssl rand -hex 32`. |
 | `AI_INTEGRATIONS_OPENAI_BASE_URL` | Replit AI Integration | Replit proxy base URL for OpenAI. Without it, agent runs target `api.openai.com` and fail. Server logs a warning on boot if absent. |
 | `AI_INTEGRATIONS_OPENAI_API_KEY` | Replit AI Integration | API key for the OpenAI proxy. Defaults to `"placeholder"` which always returns 401. Server logs a warning on boot if absent. |
 
@@ -60,11 +61,6 @@ pnpm --filter @workspace/ventureforge run dev    # Frontend on port 18612
 | `LOG_LEVEL` | `"info"` | Pino log level for the API server. |
 | `REPL_ID` | _(absent outside Replit)_ | When present, enables `@replit/vite-plugin-cartographer` and `devBanner` in the Vite dev server. Safe to leave unset outside Replit. |
 
-### Provisioned but currently unused
-
-| Variable | Notes |
-|---|---|
-| `SESSION_SECRET` | Reserved for future session-based auth. Not referenced in any code today. |
 
 ## Stack
 
@@ -118,7 +114,7 @@ _None explicitly stated yet._
 - Do NOT run `pnpm dev` at the workspace root — use `restart_workflow` instead.
 - `AI_INTEGRATIONS_OPENAI_BASE_URL` being undefined does NOT crash the server — it only silently routes agent calls to `api.openai.com`. Watch for the warning logged at startup.
 - The seed script is idempotent: it checks for existing ventures and exits without inserting if data already exists. To fully reset, truncate all tables first then re-run seed.
-- `SESSION_SECRET` is provisioned as a Replit secret but is not used by any code. It is reserved for future auth implementation.
+- `SESSION_SECRET` is required. The server hard-crashes at boot if it is absent. Rotate it by updating the Replit Secret — all active sessions are immediately invalidated (users must re-login). No DB changes are needed.
 
 ## Pointers
 
