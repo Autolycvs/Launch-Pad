@@ -15,6 +15,13 @@ if (Number.isNaN(port) || port <= 0) {
   throw new Error(`Invalid PORT value: "${rawPort}"`);
 }
 
+if (!process.env["REPL_ID"]) {
+  logger.warn(
+    "REPL_ID is not set. The OIDC login flow requires REPL_ID as the client_id. " +
+    "Authentication will not work until this is set.",
+  );
+}
+
 if (!process.env["AI_INTEGRATIONS_OPENAI_BASE_URL"]) {
   logger.warn(
     "AI_INTEGRATIONS_OPENAI_BASE_URL is not set. Agent runs will attempt to reach api.openai.com " +
