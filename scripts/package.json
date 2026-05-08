@@ -6,6 +6,7 @@
   "scripts": {
     "hello": "tsx ./src/hello.ts",
     "failure-injection": "tsx ./src/failure-injection.ts",
+    "rollback-safety": "tsx ./src/rollback-safety.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {

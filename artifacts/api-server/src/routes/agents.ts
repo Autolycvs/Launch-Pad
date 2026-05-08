@@ -349,17 +349,27 @@ router.post("/agents/:id/run", async (req, res): Promise<void> => {
     const output = completion.choices[0]?.message?.content ?? "No output generated.";
     const duration = Date.now() - startTime;
 
-    await db
-      .update(agentsTable)
-      .set({ status: "completed", lastOutput: output, lastRunAt: new Date() })
-      .where(eq(agentsTable.id, agent.id));
+    /**
+     * Steps 2 + 3 are wrapped in a single transaction so that the status
+     * update and the timeline event either both commit or both roll back.
+     * If the timeline insert fails (e.g. FK violation) the status is NOT
+     * flipped to 'completed' — it stays 'running' until boot recovery sets
+     * it to 'error'.  This prevents the split state where output is saved
+     * but no timeline record exists.
+     */
+    await db.transaction(async (tx) => {
+      await tx
+        .update(agentsTable)
+        .set({ status: "completed", lastOutput: output, lastRunAt: new Date() })
+        .where(eq(agentsTable.id, agent.id));
 
-    await db.insert(timelineEventsTable).values({
-      ventureId: agent.ventureId,
-      eventType: "agent_run",
-      title: `${agent.name} completed a run`,
-      description: parsed.data.prompt.slice(0, 200),
-      occurredAt: new Date(),
+      await tx.insert(timelineEventsTable).values({
+        ventureId: agent.ventureId,
+        eventType: "agent_run",
+        title: `${agent.name} completed a run`,
+        description: parsed.data.prompt.slice(0, 200),
+        occurredAt: new Date(),
+      });
     });
 
     res.json(
@@ -493,17 +503,24 @@ router.post("/agents/:id/run/stream", async (req, res): Promise<void> => {
     // Successful stream — record success to close/keep circuit healthy.
     recordSuccess();
 
-    await db
-      .update(agentsTable)
-      .set({ status: "completed", lastOutput: fullOutput, lastRunAt: new Date() })
-      .where(eq(agentsTable.id, agent.id));
+    /**
+     * Same atomic guarantee as the non-streaming path: status update and
+     * timeline insert are in one transaction so they either both commit or
+     * both roll back.
+     */
+    await db.transaction(async (tx) => {
+      await tx
+        .update(agentsTable)
+        .set({ status: "completed", lastOutput: fullOutput, lastRunAt: new Date() })
+        .where(eq(agentsTable.id, agent.id));
 
-    await db.insert(timelineEventsTable).values({
-      ventureId: agent.ventureId,
-      eventType: "agent_run",
-      title: `${agent.name} completed a run`,
-      description: parsed.data.prompt.slice(0, 200),
-      occurredAt: new Date(),
+      await tx.insert(timelineEventsTable).values({
+        ventureId: agent.ventureId,
+        eventType: "agent_run",
+        title: `${agent.name} completed a run`,
+        description: parsed.data.prompt.slice(0, 200),
+        occurredAt: new Date(),
+      });
     });
 
     sendEvent({ done: true, duration });

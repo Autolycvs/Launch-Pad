@@ -75,35 +75,47 @@ router.post("/blueprints/:id/use", async (req, res): Promise<void> => {
 
   const agentType = CATEGORY_TO_AGENT_TYPE[blueprint.category] ?? "strategy";
 
-  const [agent] = await db
-    .insert(agentsTable)
-    .values({
+  /**
+   * All three steps — agent insert, usageCount increment, timeline insert —
+   * are wrapped in a single transaction.  If any step fails, none of the
+   * three changes commit.  Without this transaction a crash between steps
+   * could leave an agent with no usageCount entry, or a usageCount
+   * increment with no agent, producing permanently inconsistent state.
+   */
+  const agent = await db.transaction(async (tx) => {
+    const [newAgent] = await tx
+      .insert(agentsTable)
+      .values({
+        ventureId,
+        name: blueprint.title,
+        type: agentType,
+        description: blueprint.description ?? `Deployed from "${blueprint.title}" blueprint`,
+        status: "idle",
+      })
+      .returning();
+
+    await tx
+      .update(blueprintsTable)
+      .set({ usageCount: sql`${blueprintsTable.usageCount} + 1` })
+      .where(eq(blueprintsTable.id, id));
+
+    await tx.insert(timelineEventsTable).values({
       ventureId,
-      name: blueprint.title,
-      type: agentType,
-      description: blueprint.description ?? `Deployed from "${blueprint.title}" blueprint`,
-      status: "idle",
-    })
-    .returning();
+      eventType: "milestone",
+      title: `Blueprint deployed: ${blueprint.title}`,
+      description: `Agent "${newAgent.name}" created from the "${blueprint.title}" blueprint for ${venture.name}.`,
+      occurredAt: new Date(),
+    });
 
-  await db
-    .update(blueprintsTable)
-    .set({ usageCount: sql`${blueprintsTable.usageCount} + 1` })
-    .where(eq(blueprintsTable.id, id));
+    return newAgent;
+  });
 
+  // Fetch the updated blueprint (with incremented usageCount) after the txn commits.
   const [updatedBlueprint] = await db
     .select()
     .from(blueprintsTable)
     .where(eq(blueprintsTable.id, id))
     .limit(1);
-
-  await db.insert(timelineEventsTable).values({
-    ventureId,
-    eventType: "milestone",
-    title: `Blueprint deployed: ${blueprint.title}`,
-    description: `Agent "${agent.name}" created from the "${blueprint.title}" blueprint for ${venture.name}.`,
-    occurredAt: new Date(),
-  });
 
   res.status(201).json({
     agent: stripNulls(agent),
