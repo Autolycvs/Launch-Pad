@@ -21,6 +21,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatDistanceToNow, format } from "date-fns";
 import { useToast } from "@/hooks/use-toast";
+import { extractApiError } from "@/lib/api-error";
 
 const stageColors: Record<string, string> = {
   ideation: "bg-blue-500/20 text-blue-300 border-blue-500/30",
@@ -54,7 +55,7 @@ export default function VentureDetail() {
   const { toast } = useToast();
   const qc = useQueryClient();
 
-  const { data: venture, isLoading } = useGetVenture(id, {
+  const { data: venture, isLoading, isError, refetch } = useGetVenture(id, {
     query: { enabled: isValidId, queryKey: getGetVentureQueryKey(id) },
   });
   const { data: agents } = useListAgents(
@@ -87,7 +88,11 @@ export default function VentureDetail() {
           setStageOpen(false);
           toast({ title: "Stage updated", description: `Moved to ${stage}.` });
         },
-        onError: () => toast({ title: "Error", description: "Failed to update stage.", variant: "destructive" }),
+        onError: (err) => toast({
+          title: "Error",
+          description: extractApiError(err, "Failed to update stage."),
+          variant: "destructive",
+        }),
       },
     );
   };
@@ -109,6 +114,26 @@ export default function VentureDetail() {
         <Skeleton className="h-8 w-64" />
         <Skeleton className="h-4 w-96" />
         <Skeleton className="h-64 w-full" />
+      </div>
+    );
+  }
+
+  if (isError) {
+    return (
+      <div className="p-6 text-center max-w-md mx-auto mt-16">
+        <div className="w-16 h-16 rounded-2xl bg-destructive/10 flex items-center justify-center mb-4 mx-auto">
+          <span className="text-destructive text-2xl font-bold">!</span>
+        </div>
+        <h3 className="text-lg font-semibold">Unable to load venture</h3>
+        <p className="text-muted-foreground text-sm mt-1 max-w-xs mx-auto">
+          The service is temporarily unavailable. Check your connection and try again.
+        </p>
+        <div className="flex items-center justify-center gap-3 mt-6">
+          <Link href="/ventures">
+            <Button variant="outline">Back to Ventures</Button>
+          </Link>
+          <Button onClick={() => refetch()}>Retry</Button>
+        </div>
       </div>
     );
   }

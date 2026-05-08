@@ -2,6 +2,7 @@ import { Switch, Route, Router as WouterRouter, Redirect } from "wouter";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { ErrorBoundary } from "@/components/ui/error-boundary";
 import Sidebar from "@/components/sidebar";
 import Dashboard from "@/pages/dashboard";
 import Ventures from "@/pages/ventures";
@@ -13,12 +14,27 @@ import Integrations from "@/pages/integrations";
 import Blueprints from "@/pages/blueprints";
 import NotFound from "@/pages/not-found";
 import { useAuth } from "@workspace/replit-auth-web";
+import { isClientError } from "@/lib/api-error";
 
+/**
+ * Smart retry policy for React Query:
+ *
+ * - 4xx errors (400, 401, 403, 404, 409 …) will not change on retry — they
+ *   represent a definitive client or auth error and should fail immediately.
+ * - 5xx errors and network failures are transient — retry up to 2 times with
+ *   React Query's built-in exponential back-off.
+ *
+ * Without this, a 404 or 403 would silently retry once (the default is 1),
+ * delaying the error state by ~1 second and firing an unnecessary request.
+ */
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 30_000,
-      retry: 1,
+      retry: (failureCount, error) => {
+        if (isClientError(error)) return false;
+        return failureCount < 2;
+      },
     },
   },
 });
@@ -72,14 +88,46 @@ function AppLayout() {
           <Route path="/">
             <Redirect to="/dashboard" />
           </Route>
-          <Route path="/dashboard" component={Dashboard} />
-          <Route path="/ventures" component={Ventures} />
-          <Route path="/ventures/:id" component={VentureDetail} />
-          <Route path="/agents" component={Agents} />
-          <Route path="/memory" component={Memory} />
-          <Route path="/timeline" component={Timeline} />
-          <Route path="/integrations" component={Integrations} />
-          <Route path="/blueprints" component={Blueprints} />
+          <Route path="/dashboard">
+            <ErrorBoundary>
+              <Dashboard />
+            </ErrorBoundary>
+          </Route>
+          <Route path="/ventures">
+            <ErrorBoundary>
+              <Ventures />
+            </ErrorBoundary>
+          </Route>
+          <Route path="/ventures/:id">
+            <ErrorBoundary>
+              <VentureDetail />
+            </ErrorBoundary>
+          </Route>
+          <Route path="/agents">
+            <ErrorBoundary>
+              <Agents />
+            </ErrorBoundary>
+          </Route>
+          <Route path="/memory">
+            <ErrorBoundary>
+              <Memory />
+            </ErrorBoundary>
+          </Route>
+          <Route path="/timeline">
+            <ErrorBoundary>
+              <Timeline />
+            </ErrorBoundary>
+          </Route>
+          <Route path="/integrations">
+            <ErrorBoundary>
+              <Integrations />
+            </ErrorBoundary>
+          </Route>
+          <Route path="/blueprints">
+            <ErrorBoundary>
+              <Blueprints />
+            </ErrorBoundary>
+          </Route>
           <Route component={NotFound} />
         </Switch>
       </main>

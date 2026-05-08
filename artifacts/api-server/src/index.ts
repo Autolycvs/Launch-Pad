@@ -1,6 +1,8 @@
 import app from "./app";
 import { logger } from "./lib/logger";
 import { cleanupExpiredSessions } from "./lib/auth";
+import { db, agentsTable } from "@workspace/db";
+import { eq } from "drizzle-orm";
 
 // ---------------------------------------------------------------------------
 // Required environment variable validation
@@ -60,6 +62,32 @@ app.listen(port, (err) => {
 });
 
 // ---------------------------------------------------------------------------
+// Startup recovery: stuck agents
+//
+// If the server crashed mid-run, any agent that was in 'running' state is now
+// permanently stuck — the OpenAI call will never complete. On every boot we
+// reset all stuck agents to 'error' so users can re-run them.
+// ---------------------------------------------------------------------------
+
+void (async () => {
+  try {
+    const recovered = await db
+      .update(agentsTable)
+      .set({ status: "error" })
+      .where(eq(agentsTable.status, "running"))
+      .returning({ id: agentsTable.id });
+    if (recovered.length > 0) {
+      logger.warn(
+        { count: recovered.length, ids: recovered.map((r) => r.id) },
+        "Recovered stuck agents from 'running' to 'error' status after server restart",
+      );
+    }
+  } catch (err) {
+    logger.error({ err }, "Failed to recover stuck agents at startup");
+  }
+})();
+
+// ---------------------------------------------------------------------------
 // Periodic session cleanup
 // Expired sessions are soft-deleted lazily (on first access) and also swept
 // by this background job every hour to prevent unbounded table growth.
@@ -85,5 +113,5 @@ setTimeout(() => {
         logger.error({ err }, "Failed to clean up expired sessions");
       }
     })();
-  }, 60 * 60 * 1000); // every hour
-}, 5 * 60 * 1000); // first run after 5 min
+  }, 60 * 60 * 1000);
+}, 5 * 60 * 1000);

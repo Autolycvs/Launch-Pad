@@ -37,6 +37,7 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "
 import { z } from "zod";
 import { useToast } from "@/hooks/use-toast";
 import { formatDistanceToNow } from "date-fns";
+import { extractApiError } from "@/lib/api-error";
 
 const categoryColors: Record<string, string> = {
   strategy: "bg-violet-500/20 text-violet-300 border-violet-500/30",
@@ -96,7 +97,11 @@ function PublishBlueprintDialog({ onClose }: { onClose: () => void }) {
           toast({ title: "Blueprint published", description: "Your blueprint is live in the marketplace." });
           onClose();
         },
-        onError: () => toast({ title: "Error", description: "Failed to publish blueprint.", variant: "destructive" }),
+        onError: (err) => toast({
+          title: "Error",
+          description: extractApiError(err, "Failed to publish blueprint."),
+          variant: "destructive",
+        }),
       },
     );
   };
@@ -239,9 +244,12 @@ function UseBlueprintDialog({
           onClose();
           navigate("/agents");
         },
-        onError: (err: unknown) => {
-          const msg = (err as { message?: string })?.message ?? "Failed to deploy agent.";
-          toast({ title: "Error", description: msg, variant: "destructive" });
+        onError: (err) => {
+          toast({
+            title: "Error",
+            description: extractApiError(err, "Failed to deploy agent."),
+            variant: "destructive",
+          });
         },
       },
     );
@@ -337,7 +345,7 @@ export default function Blueprints() {
   const [publishOpen, setPublishOpen] = useState(false);
   const [useTarget, setUseTarget] = useState<BlueprintItem | null>(null);
   const [filterCat, setFilterCat] = useState<string>("all");
-  const { data: blueprints, isLoading } = useListBlueprints();
+  const { data: blueprints, isLoading, isError, refetch } = useListBlueprints();
 
   const filtered = filterCat === "all"
     ? blueprints
@@ -379,6 +387,17 @@ export default function Blueprints() {
       {isLoading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {[...Array(6)].map((_, i) => <Skeleton key={i} className="h-56 w-full" />)}
+        </div>
+      ) : isError ? (
+        <div className="flex flex-col items-center justify-center py-24 text-center">
+          <div className="w-16 h-16 rounded-2xl bg-destructive/10 flex items-center justify-center mb-4">
+            <span className="text-destructive text-2xl font-bold">!</span>
+          </div>
+          <h3 className="text-lg font-semibold">Unable to load blueprints</h3>
+          <p className="text-muted-foreground text-sm mt-1 max-w-xs">
+            The service is temporarily unavailable. Check your connection and try again.
+          </p>
+          <Button className="mt-4" variant="outline" onClick={() => refetch()}>Retry</Button>
         </div>
       ) : filtered?.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-24 text-center">

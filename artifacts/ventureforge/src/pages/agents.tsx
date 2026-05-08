@@ -34,6 +34,13 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "
 import { z } from "zod";
 import { useToast } from "@/hooks/use-toast";
 import { formatDistanceToNow } from "date-fns";
+import { extractApiError } from "@/lib/api-error";
+
+/**
+ * If no SSE token is received for this many ms, abort the stream.
+ * Guards against OpenAI connections that stall mid-output without closing.
+ */
+const SSE_INACTIVITY_TIMEOUT_MS = 30_000;
 
 const agentStatusColors: Record<string, string> = {
   idle: "bg-muted/60 text-muted-foreground",
@@ -79,10 +86,11 @@ function CreateAgentDialog({ onClose }: { onClose: () => void }) {
           toast({ title: "Agent deployed", description: `${values.name} is now in the swarm.` });
           onClose();
         },
-        onError: (err: unknown) => {
-          const msg = (err as { message?: string })?.message ?? "Failed to create agent.";
-          toast({ title: "Error", description: msg, variant: "destructive" });
-        },
+        onError: (err) => toast({
+          title: "Error",
+          description: extractApiError(err, "Failed to create agent."),
+          variant: "destructive",
+        }),
       },
     );
   };
@@ -189,6 +197,7 @@ function RunAgentDialog({
   const [isStreaming, setIsStreaming] = useState(false);
   const [isDone, setIsDone] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const cancelledByUserRef = useRef(false);
   const outputRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -203,9 +212,25 @@ function RunAgentDialog({
     setStreamedOutput("");
     setIsStreaming(true);
     setIsDone(false);
+    cancelledByUserRef.current = false;
 
     const abort = new AbortController();
     abortRef.current = abort;
+
+    /**
+     * Inactivity watchdog: if no SSE token arrives for SSE_INACTIVITY_TIMEOUT_MS
+     * we abort the stream. This prevents the UI from hanging indefinitely when
+     * the server stops sending tokens but doesn't close the connection.
+     */
+    let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
+    const resetWatchdog = () => {
+      if (watchdogTimer) clearTimeout(watchdogTimer);
+      watchdogTimer = setTimeout(() => {
+        abort.abort();
+      }, SSE_INACTIVITY_TIMEOUT_MS);
+    };
+
+    resetWatchdog(); // start watchdog before the fetch
 
     try {
       const response = await fetch(`/api/agents/${agentId}/run/stream`, {
@@ -225,11 +250,13 @@ function RunAgentDialog({
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let streamDone = false;
 
-      while (true) {
+      while (!streamDone) {
         const { done, value } = await reader.read();
         if (done) break;
 
+        resetWatchdog(); // reset on every chunk — any data keeps the connection alive
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split("\n");
         buffer = lines.pop() ?? "";
@@ -245,14 +272,25 @@ function RunAgentDialog({
               error?: string;
               cancelled?: boolean;
             };
-            if (parsed.token) setStreamedOutput((prev) => (prev ?? "") + parsed.token);
-            if (parsed.done) setIsDone(true);
+            if (parsed.token) {
+              setStreamedOutput((prev) => (prev ?? "") + parsed.token);
+            }
+            if (parsed.done) {
+              setIsDone(true);
+              streamDone = true;
+            }
             if (parsed.cancelled) {
               setIsDone(false);
-              break;
+              streamDone = true;
             }
-            if (parsed.error) throw new Error(parsed.error);
-          } catch {
+            if (parsed.error) {
+              throw new Error(parsed.error);
+            }
+          } catch (parseErr) {
+            // Re-throw real errors (from parsed.error), ignore JSON parse failures
+            if ((parseErr as Error)?.message && !(parseErr instanceof SyntaxError)) {
+              throw parseErr;
+            }
           }
         }
       }
@@ -262,19 +300,33 @@ function RunAgentDialog({
       qc.invalidateQueries({ queryKey: getGetDashboardQueryKey() });
     } catch (err: unknown) {
       const isAbort = (err as Error)?.name === "AbortError";
-      if (!isAbort) {
+
+      if (isAbort && cancelledByUserRef.current) {
+        // Intentional user cancel — no error toast needed.
+      } else if (isAbort) {
+        // Watchdog fired: no data for SSE_INACTIVITY_TIMEOUT_MS.
+        toast({
+          title: "Agent timed out",
+          description: `No response from the AI service for ${SSE_INACTIVITY_TIMEOUT_MS / 1000} seconds. The agent run has been stopped.`,
+          variant: "destructive",
+        });
+        qc.invalidateQueries({ queryKey: getListAgentsQueryKey() });
+        qc.invalidateQueries({ queryKey: getGetSwarmStatusQueryKey() });
+      } else {
         const msg = (err as Error)?.message ?? "The agent encountered an error.";
         toast({ title: "Agent failed", description: msg, variant: "destructive" });
         qc.invalidateQueries({ queryKey: getListAgentsQueryKey() });
         qc.invalidateQueries({ queryKey: getGetSwarmStatusQueryKey() });
       }
     } finally {
+      if (watchdogTimer) clearTimeout(watchdogTimer);
       setIsStreaming(false);
       abortRef.current = null;
     }
   };
 
   const handleCancel = () => {
+    cancelledByUserRef.current = true;
     abortRef.current?.abort();
   };
 
@@ -347,7 +399,7 @@ function RunAgentDialog({
 export default function Agents() {
   const [createOpen, setCreateOpen] = useState(false);
   const [runAgent, setRunAgent] = useState<{ id: number; name: string; status: string } | null>(null);
-  const { data: agents, isLoading } = useListAgents();
+  const { data: agents, isLoading, isError, refetch } = useListAgents();
   const { data: swarm } = useGetSwarmStatus();
 
   return (
@@ -390,6 +442,17 @@ export default function Agents() {
       {isLoading ? (
         <div className="space-y-3">
           {[...Array(4)].map((_, i) => <Skeleton key={i} className="h-24 w-full" />)}
+        </div>
+      ) : isError ? (
+        <div className="flex flex-col items-center justify-center py-24 text-center">
+          <div className="w-16 h-16 rounded-2xl bg-destructive/10 flex items-center justify-center mb-4">
+            <span className="text-destructive text-2xl font-bold">!</span>
+          </div>
+          <h3 className="text-lg font-semibold">Unable to load agents</h3>
+          <p className="text-muted-foreground text-sm mt-1 max-w-xs">
+            The service is temporarily unavailable. Check your connection and try again.
+          </p>
+          <Button className="mt-4" variant="outline" onClick={() => refetch()}>Retry</Button>
         </div>
       ) : agents?.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-24 text-center">

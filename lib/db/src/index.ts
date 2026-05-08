@@ -12,21 +12,31 @@ if (!process.env.DATABASE_URL) {
 
 export const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  // Connection pool limits — keeps the footprint small while allowing
-  // short bursts of concurrent requests.
+  // Connection pool limits — keeps the footprint small while allowing short
+  // bursts of concurrent requests.
   max: 10,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 5_000,
+  /**
+   * Apply a per-statement timeout to every query run through this pool.
+   * If a query takes longer than 15 seconds (e.g. due to a table lock, a slow
+   * sequential scan, or a network stall to the DB) it is cancelled and the
+   * caller receives a PostgreSQL error rather than hanging indefinitely.
+   *
+   * 15 s is well above p99 for any query in this application but well below
+   * the request-level timeout of 25 s (app.ts) and the pool's connection
+   * timeout of 5 s, giving a safe margin for all layers.
+   */
+  options: "-c statement_timeout=15000",
 });
 
 /**
- * Emit pool-level errors to stderr rather than letting them become
- * unhandled promise rejections that crash the process.  These typically
- * fire when the DB server closes an idle connection; the pool automatically
- * creates a replacement so no action is required beyond logging.
+ * Emit pool-level errors to stderr rather than letting them become unhandled
+ * promise rejections that crash the process. These typically fire when the DB
+ * server closes an idle connection; the pool automatically creates a
+ * replacement so no action is required beyond logging.
  */
 pool.on("error", (err) => {
-  // Can't use the pino logger here (circular dep risk), so fall back to stderr.
   process.stderr.write(`[db-pool] Idle client error: ${err.message}\n`);
 });
 

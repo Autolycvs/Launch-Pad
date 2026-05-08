@@ -23,6 +23,50 @@ const openai = new OpenAI({
   apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY ?? "placeholder",
 });
 
+/** Maximum time to wait for an OpenAI response before aborting (90 seconds). */
+const OPENAI_TIMEOUT_MS = 90_000;
+
+/**
+ * Classifies an OpenAI SDK error into an HTTP status + user-readable message.
+ *
+ * Rate limit (429)       → 429  with retry hint
+ * Auth / key issues      → 503  so ops is alerted (client shouldn't retry)
+ * OpenAI server errors   → 503  transient upstream issue
+ * Timeout / abort        → 504  gateway timeout
+ * Everything else        → 500
+ */
+function classifyOpenAIError(err: unknown): { status: number; message: string } {
+  if (err instanceof OpenAI.APIError) {
+    if (err.status === 429) {
+      return {
+        status: 429,
+        message: "AI service is rate-limited. Please wait a moment and try again.",
+      };
+    }
+    if (err.status === 401 || err.status === 403) {
+      return {
+        status: 503,
+        message:
+          "AI service is not configured correctly. Check AI_INTEGRATIONS_OPENAI_API_KEY.",
+      };
+    }
+    if (err.status && err.status >= 500) {
+      return {
+        status: 503,
+        message: "AI service is temporarily unavailable. Please try again.",
+      };
+    }
+  }
+  const name = (err as Error)?.name;
+  if (name === "TimeoutError" || name === "AbortError") {
+    return {
+      status: 504,
+      message: "AI service did not respond within 90 seconds. Please try again.",
+    };
+  }
+  return { status: 500, message: "Agent run failed due to an unexpected error." };
+}
+
 const AGENT_SYSTEM_PROMPTS: Record<string, string> = {
   strategy:
     "You are a Strategy Agent in VentureForge — a world-class strategic advisor for LLM-native startups. Analyze markets, formulate go-to-market strategies, identify competitive moats, and model venture trajectories. Provide sharp, structured, actionable strategic insights. Format your output with clear sections using markdown headers.",
@@ -213,6 +257,9 @@ router.delete("/agents/:id", async (req, res): Promise<void> => {
   res.sendStatus(204);
 });
 
+// ---------------------------------------------------------------------------
+// Non-streaming agent run
+// ---------------------------------------------------------------------------
 router.post("/agents/:id/run", async (req, res): Promise<void> => {
   const params = RunAgentParams.safeParse({ id: Number(req.params.id) });
   if (!params.success) {
@@ -250,14 +297,17 @@ router.post("/agents/:id/run", async (req, res): Promise<void> => {
   const startTime = Date.now();
   try {
     const systemPrompt = AGENT_SYSTEM_PROMPTS[agent.type] ?? AGENT_SYSTEM_PROMPTS.strategy;
-    const completion = await openai.chat.completions.create({
-      model: "gpt-5.2",
-      max_completion_tokens: 4096,
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: parsed.data.prompt },
-      ],
-    });
+    const completion = await openai.chat.completions.create(
+      {
+        model: "gpt-5.2",
+        max_completion_tokens: 4096,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: parsed.data.prompt },
+        ],
+      },
+      { signal: AbortSignal.timeout(OPENAI_TIMEOUT_MS) },
+    );
 
     const output = completion.choices[0]?.message?.content ?? "No output generated.";
     const duration = Date.now() - startTime;
@@ -285,11 +335,23 @@ router.post("/agents/:id/run", async (req, res): Promise<void> => {
       }),
     );
   } catch (err) {
-    await db.update(agentsTable).set({ status: "error" }).where(eq(agentsTable.id, agent.id));
-    throw err;
+    // Best-effort: mark agent as errored. If this DB write fails too (e.g. DB
+    // is offline), the agent will be recovered to 'error' status on next boot.
+    try {
+      await db.update(agentsTable).set({ status: "error" }).where(eq(agentsTable.id, agent.id));
+    } catch (dbErr) {
+      req.log.error({ err: dbErr }, "Failed to mark agent as errored after run failure");
+    }
+
+    const { status, message } = classifyOpenAIError(err);
+    req.log.error({ err, agentId: agent.id }, "Agent run failed");
+    res.status(status).json({ error: message });
   }
 });
 
+// ---------------------------------------------------------------------------
+// Streaming SSE agent run
+// ---------------------------------------------------------------------------
 router.post("/agents/:id/run/stream", async (req, res): Promise<void> => {
   const params = RunAgentParams.safeParse({ id: Number(req.params.id) });
   if (!params.success) {
@@ -329,12 +391,19 @@ router.post("/agents/:id/run/stream", async (req, res): Promise<void> => {
     res.write(`data: ${JSON.stringify(data)}\n\n`);
   };
 
-  const abort = new AbortController();
+  // clientAbort fires when the browser closes the connection.
+  const clientAbort = new AbortController();
   let clientDisconnected = false;
   req.on("close", () => {
     clientDisconnected = true;
-    abort.abort();
+    clientAbort.abort();
   });
+
+  // serverTimeout fires if OpenAI doesn't complete within OPENAI_TIMEOUT_MS.
+  const serverTimeout = AbortSignal.timeout(OPENAI_TIMEOUT_MS);
+
+  // The combined signal aborts when either fires.
+  const combinedSignal = AbortSignal.any([clientAbort.signal, serverTimeout]);
 
   await db
     .update(agentsTable)
@@ -356,7 +425,7 @@ router.post("/agents/:id/run/stream", async (req, res): Promise<void> => {
           { role: "user", content: parsed.data.prompt },
         ],
       },
-      { signal: abort.signal },
+      { signal: combinedSignal },
     );
 
     for await (const chunk of stream) {
@@ -385,19 +454,44 @@ router.post("/agents/:id/run/stream", async (req, res): Promise<void> => {
     sendEvent({ done: true, duration });
     res.end();
   } catch (err: unknown) {
-    const isAbort = (err as Error)?.name === "AbortError" || abort.signal.aborted;
-    if (isAbort) {
+    const timedOut = serverTimeout.aborted;
+    const isAbort =
+      (err as Error)?.name === "AbortError" || combinedSignal.aborted;
+
+    if (isAbort && !timedOut) {
+      // Client disconnected voluntarily (user clicked "Cancel").
+      await db.update(agentsTable).set({ status: "idle" }).where(eq(agentsTable.id, agent.id));
       if (!clientDisconnected) {
-        await db.update(agentsTable).set({ status: "idle" }).where(eq(agentsTable.id, agent.id));
         sendEvent({ cancelled: true });
         res.end();
-      } else {
-        await db.update(agentsTable).set({ status: "idle" }).where(eq(agentsTable.id, agent.id));
+      }
+    } else if (timedOut) {
+      // Server-side timeout: OpenAI did not respond in time.
+      req.log.warn({ agentId: agent.id }, "Agent stream timed out");
+      try {
+        await db.update(agentsTable).set({ status: "error" }).where(eq(agentsTable.id, agent.id));
+      } catch (dbErr) {
+        req.log.error({ err: dbErr }, "Failed to mark agent as errored after stream timeout");
+      }
+      if (!clientDisconnected) {
+        sendEvent({
+          error: "Agent run timed out after 90 seconds with no response from the AI service. Please try again.",
+        });
+        res.end();
       }
     } else {
-      await db.update(agentsTable).set({ status: "error" }).where(eq(agentsTable.id, agent.id));
-      sendEvent({ error: (err as Error)?.message ?? "Agent run failed" });
-      res.end();
+      // All other errors: classify and surface to client.
+      const { message } = classifyOpenAIError(err);
+      req.log.error({ err, agentId: agent.id }, "Agent stream failed");
+      try {
+        await db.update(agentsTable).set({ status: "error" }).where(eq(agentsTable.id, agent.id));
+      } catch (dbErr) {
+        req.log.error({ err: dbErr }, "Failed to mark agent as errored after stream failure");
+      }
+      if (!clientDisconnected) {
+        sendEvent({ error: message });
+        res.end();
+      }
     }
   }
 });

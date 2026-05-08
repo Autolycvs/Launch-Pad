@@ -1,6 +1,6 @@
 import { useGetDashboard, useListVentures } from "@workspace/api-client-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Link } from "wouter";
 import { formatDistanceToNow } from "date-fns";
@@ -30,7 +30,7 @@ const eventTypeColors: Record<string, string> = {
 };
 
 export default function Dashboard() {
-  const { data: dashboard, isLoading } = useGetDashboard();
+  const { data: dashboard, isLoading, isError, refetch } = useGetDashboard();
   const { data: ventures } = useListVentures();
 
   const stats = [
@@ -48,10 +48,28 @@ export default function Dashboard() {
           <p className="text-muted-foreground text-sm mt-1">Strategic overview of your venture operations</p>
         </div>
         <div className="flex items-center gap-2">
-          <div className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
-          <span className="text-xs text-muted-foreground">Live</span>
+          {isError ? (
+            <span className="text-xs text-destructive">Service unavailable</span>
+          ) : (
+            <>
+              <div className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
+              <span className="text-xs text-muted-foreground">Live</span>
+            </>
+          )}
         </div>
       </div>
+
+      {isError && (
+        <div className="flex items-center justify-between p-4 bg-destructive/10 border border-destructive/20 rounded-lg">
+          <div>
+            <p className="text-sm font-medium text-destructive">Unable to load dashboard data</p>
+            <p className="text-xs text-muted-foreground mt-0.5">The service is temporarily unavailable. Your data is safe.</p>
+          </div>
+          <Button size="sm" variant="outline" onClick={() => refetch()}>
+            Retry
+          </Button>
+        </div>
+      )}
 
       {/* Stats */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -177,7 +195,7 @@ export default function Dashboard() {
                   </div>
                 </Link>
               ))}
-              {(!ventures || ventures.length === 0) && (
+              {(!ventures || ventures.length === 0) && !isLoading && (
                 <p className="text-muted-foreground text-sm text-center py-3">No ventures yet</p>
               )}
             </CardContent>

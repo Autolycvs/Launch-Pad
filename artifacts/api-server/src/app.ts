@@ -73,8 +73,42 @@ app.use(
 app.use(cookieParser());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
-app.use(authMiddleware);
 
+/**
+ * Request timeout guard.
+ *
+ * If a non-streaming route does not produce a response within 25 seconds the
+ * guard sends a 503 and logs a warning. This prevents stalled DB queries or
+ * upstream calls from holding connections indefinitely and exhausting the
+ * connection pool.
+ *
+ * SSE streaming endpoints (/stream suffix) are excluded — they are
+ * intentionally long-lived and have their own per-call timeout inside the
+ * route handler (OPENAI_TIMEOUT_MS = 90 s).
+ */
+const REQUEST_TIMEOUT_MS = 25_000;
+
+app.use((req: Request, res: Response, next: NextFunction): void => {
+  if (req.path.endsWith("/stream")) {
+    next();
+    return;
+  }
+
+  const timer = setTimeout(() => {
+    if (!res.headersSent) {
+      logger.warn({ method: req.method, path: req.path }, "Request timed out");
+      res.status(503).json({
+        error: "Request timed out. The service may be under load — please try again.",
+      });
+    }
+  }, REQUEST_TIMEOUT_MS);
+
+  res.on("finish", () => clearTimeout(timer));
+  res.on("close", () => clearTimeout(timer));
+  next();
+});
+
+app.use(authMiddleware);
 app.use("/api", router);
 
 /**

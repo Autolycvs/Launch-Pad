@@ -33,6 +33,7 @@ import { Link } from "wouter";
 import { formatDistanceToNow } from "date-fns";
 import { z } from "zod";
 import { useToast } from "@/hooks/use-toast";
+import { extractApiError } from "@/lib/api-error";
 
 const stageColors: Record<string, string> = {
   ideation: "bg-blue-500/20 text-blue-300 border-blue-500/30",
@@ -78,7 +79,11 @@ function CreateVentureDialog({ onClose }: { onClose: () => void }) {
           toast({ title: "Venture created", description: `${values.name} is now live in your portfolio.` });
           onClose();
         },
-        onError: () => toast({ title: "Error", description: "Failed to create venture.", variant: "destructive" }),
+        onError: (err) => toast({
+          title: "Error",
+          description: extractApiError(err, "Failed to create venture."),
+          variant: "destructive",
+        }),
       },
     );
   };
@@ -177,7 +182,7 @@ function CreateVentureDialog({ onClose }: { onClose: () => void }) {
 
 export default function Ventures() {
   const [open, setOpen] = useState(false);
-  const { data: ventures, isLoading } = useListVentures();
+  const { data: ventures, isLoading, isError, refetch } = useListVentures();
   const qc = useQueryClient();
   const deleteVenture = useDeleteVenture();
   const { toast } = useToast();
@@ -192,7 +197,11 @@ export default function Ventures() {
           qc.invalidateQueries({ queryKey: getGetDashboardQueryKey() });
           toast({ title: "Venture deleted" });
         },
-        onError: () => toast({ title: "Error", description: "Failed to delete venture.", variant: "destructive" }),
+        onError: (err) => toast({
+          title: "Error",
+          description: extractApiError(err, "Failed to delete venture."),
+          variant: "destructive",
+        }),
       },
     );
   };
@@ -220,6 +229,17 @@ export default function Ventures() {
       {isLoading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {[...Array(6)].map((_, i) => <Skeleton key={i} className="h-48 w-full" />)}
+        </div>
+      ) : isError ? (
+        <div className="flex flex-col items-center justify-center py-24 text-center">
+          <div className="w-16 h-16 rounded-2xl bg-destructive/10 flex items-center justify-center mb-4">
+            <span className="text-destructive text-2xl font-bold">!</span>
+          </div>
+          <h3 className="text-lg font-semibold">Unable to load ventures</h3>
+          <p className="text-muted-foreground text-sm mt-1 max-w-xs">
+            The service is temporarily unavailable. Check your connection and try again.
+          </p>
+          <Button className="mt-4" variant="outline" onClick={() => refetch()}>Retry</Button>
         </div>
       ) : ventures?.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-24 text-center">

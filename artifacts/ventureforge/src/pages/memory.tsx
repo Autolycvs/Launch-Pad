@@ -33,6 +33,7 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "
 import { z } from "zod";
 import { useToast } from "@/hooks/use-toast";
 import { formatDistanceToNow } from "date-fns";
+import { extractApiError } from "@/lib/api-error";
 
 const sourceColors: Record<string, string> = {
   manual: "bg-muted text-muted-foreground",
@@ -73,7 +74,11 @@ function CreateMemoryDialog({ onClose }: { onClose: () => void }) {
           toast({ title: "Memory stored", description: "Entry added to the venture memory layer." });
           onClose();
         },
-        onError: () => toast({ title: "Error", description: "Failed to store memory.", variant: "destructive" }),
+        onError: (err) => toast({
+          title: "Error",
+          description: extractApiError(err, "Failed to store memory."),
+          variant: "destructive",
+        }),
       },
     );
   };
@@ -186,7 +191,7 @@ export default function Memory() {
   const { toast } = useToast();
 
   const searchParams = search ? { search } : undefined;
-  const { data: entries, isLoading } = useListMemoryEntries(searchParams);
+  const { data: entries, isLoading, isError, refetch } = useListMemoryEntries(searchParams);
   const deleteEntry = useDeleteMemoryEntry();
 
   const handleDelete = (id: number) => {
@@ -199,7 +204,11 @@ export default function Memory() {
           qc.invalidateQueries({ queryKey: getGetDashboardQueryKey() });
           toast({ title: "Memory entry deleted" });
         },
-        onError: () => toast({ title: "Error", description: "Failed to delete entry.", variant: "destructive" }),
+        onError: (err) => toast({
+          title: "Error",
+          description: extractApiError(err, "Failed to delete entry."),
+          variant: "destructive",
+        }),
       },
     );
   };
@@ -235,6 +244,17 @@ export default function Memory() {
       {isLoading ? (
         <div className="space-y-3">
           {[...Array(5)].map((_, i) => <Skeleton key={i} className="h-28 w-full" />)}
+        </div>
+      ) : isError ? (
+        <div className="flex flex-col items-center justify-center py-24 text-center">
+          <div className="w-16 h-16 rounded-2xl bg-destructive/10 flex items-center justify-center mb-4">
+            <span className="text-destructive text-2xl font-bold">!</span>
+          </div>
+          <h3 className="text-lg font-semibold">Unable to load memory entries</h3>
+          <p className="text-muted-foreground text-sm mt-1 max-w-xs">
+            The service is temporarily unavailable. Check your connection and try again.
+          </p>
+          <Button className="mt-4" variant="outline" onClick={() => refetch()}>Retry</Button>
         </div>
       ) : entries?.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-24 text-center">

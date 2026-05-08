@@ -32,6 +32,7 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "
 import { z } from "zod";
 import { useToast } from "@/hooks/use-toast";
 import { format, formatDistanceToNow } from "date-fns";
+import { extractApiError } from "@/lib/api-error";
 
 const eventTypeColors: Record<string, string> = {
   decision: "text-violet-300 border-violet-500/40 bg-violet-500/10",
@@ -87,7 +88,11 @@ function CreateEventDialog({ onClose }: { onClose: () => void }) {
           toast({ title: "Event recorded", description: "Timeline event saved." });
           onClose();
         },
-        onError: () => toast({ title: "Error", description: "Failed to record event.", variant: "destructive" }),
+        onError: (err) => toast({
+          title: "Error",
+          description: extractApiError(err, "Failed to record event."),
+          variant: "destructive",
+        }),
       },
     );
   };
@@ -183,7 +188,7 @@ function CreateEventDialog({ onClose }: { onClose: () => void }) {
 export default function Timeline() {
   const [open, setOpen] = useState(false);
   const [filterType, setFilterType] = useState<string>("all");
-  const { data: events, isLoading } = useListTimelineEvents();
+  const { data: events, isLoading, isError, refetch } = useListTimelineEvents();
   const { data: ventures } = useListVentures();
 
   const ventureNames: Record<number, string> = {};
@@ -229,6 +234,17 @@ export default function Timeline() {
       {isLoading ? (
         <div className="space-y-4">
           {[...Array(5)].map((_, i) => <Skeleton key={i} className="h-20 w-full" />)}
+        </div>
+      ) : isError ? (
+        <div className="flex flex-col items-center justify-center py-24 text-center">
+          <div className="w-16 h-16 rounded-2xl bg-destructive/10 flex items-center justify-center mb-4">
+            <span className="text-destructive text-2xl font-bold">!</span>
+          </div>
+          <h3 className="text-lg font-semibold">Unable to load timeline</h3>
+          <p className="text-muted-foreground text-sm mt-1 max-w-xs">
+            The service is temporarily unavailable. Check your connection and try again.
+          </p>
+          <Button className="mt-4" variant="outline" onClick={() => refetch()}>Retry</Button>
         </div>
       ) : filtered?.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-24 text-center">
