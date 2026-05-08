@@ -5,3 +5,5 @@ export * from "./memory";
 export * from "./timeline";
 export * from "./integrations";
 export * from "./blueprints";
+export * from "./conversations";
+export * from "./messages";

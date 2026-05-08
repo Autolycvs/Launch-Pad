@@ -692,36 +692,33 @@ async function t18_agent_delete_no_timeline_cascade() {
   }
 }
 
-// T19 ─ Blueprint deletes have NO cascade side-effects (no FK refs blueprints table)
-//       Agents created from blueprints are decoupled once instantiated.
-async function t19_blueprint_delete_no_cascade() {
+// T19 ─ Conversation DELETE cascades to messages (ON DELETE CASCADE)
+//       (conversations and messages tables created after GAP-01 was fixed by
+//        adding the missing exports to lib/db/src/schema/index.ts)
+async function t19_cascade_conversation_to_messages() {
   const start = Date.now();
+  let convId = -1;
+  try {
+    convId = parseInt2(
+      psql(`INSERT INTO conversations (title) VALUES ('__rb_conv19__') RETURNING id`).trim(),
+    );
+    psql(`INSERT INTO messages (conversation_id, role, content) VALUES (${convId}, 'user', '__rb_msg19__')`);
+    const before = parseInt2(psql(`SELECT COUNT(*) FROM messages WHERE conversation_id = ${convId}`).trim());
+    psql(`DELETE FROM conversations WHERE id = ${convId}`);
+    const after  = parseInt2(psql(`SELECT COUNT(*) FROM messages WHERE conversation_id = ${convId}`).trim());
+    convId = -1;
 
-  // Count how many FK constraints reference the blueprints table.
-  // If count = 0, deleting a blueprint never cascades to any child table.
-  const count = parseInt2(psql(`
-    SELECT COUNT(*)
-    FROM information_schema.referential_constraints rc
-    JOIN information_schema.constraint_column_usage ccu
-      ON rc.unique_constraint_name = ccu.constraint_name
-    WHERE ccu.table_name = 'blueprints'
-      AND ccu.table_schema = 'public'
-  `).trim());
-
-  // Also verify: a blueprint can be deleted without touching agents
-  const blueprintId = firstBlueprint();
-  const agentCountBefore = parseInt2(psql(`SELECT COUNT(*) FROM agents`).trim());
-
-  // NOTE: we deliberately do NOT delete a real blueprint — we only verify
-  // the schema-level guarantee via information_schema.
-  record({
-    id: "T19", category: "DB / No Cascade", latencyMs: Date.now() - start,
-    scenario: "Blueprints have no FK dependents — deleting a blueprint leaves derived agents intact",
-    expected: "FK refs to blueprints = 0 (no child tables cascade on blueprint delete)",
-    actual:   `FK refs = ${count}, agents unchanged = ${parseInt2(psql(`SELECT COUNT(*) FROM agents`).trim()) === agentCountBefore}`,
-    verdict:  count === 0 ? "PASS" : "FAIL",
-    notes:    "Agents are decoupled from blueprints once created. KNOWN: conversations/messages are in schema files but NOT exported from schema/index.ts — push never created them.",
-  });
+    record({
+      id: "T19", category: "DB / Cascade", latencyMs: Date.now() - start,
+      scenario: "DELETE conversation → messages ON DELETE CASCADE",
+      expected: "messages COUNT 1 → 0",
+      actual:   `before=${before}, after=${after}`,
+      verdict:  (before === 1 && after === 0) ? "PASS" : "FAIL",
+      notes:    "messages.conversation_id → conversations.id with CASCADE. Tables were absent (GAP-01) until schema/index.ts exports were added and push was re-run.",
+    });
+  } finally {
+    if (convId !== -1) psql(`DELETE FROM conversations WHERE id = ${convId}`);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -940,10 +937,8 @@ async function t27_no_null_venture_id() {
 async function t28_referential_integrity_baseline() {
   const start = Date.now();
 
-  // Only the 3 FK relationships that exist in the active DB schema.
-  // NOTE: conversations.messages are defined in schema files but NOT exported
-  // from lib/db/src/schema/index.ts, so drizzle-kit push never created those
-  // tables. That omission is a separate schema bug documented in rollback-safety.md.
+  // All 4 FK relationships that exist in the active DB schema (conversations +
+  // messages now included after GAP-01 was fixed).
   const checks = [
     {
       label: "agents→ventures",
@@ -963,6 +958,12 @@ async function t28_referential_integrity_baseline() {
               LEFT JOIN ventures v ON t.venture_id = v.id
               WHERE v.id IS NULL`,
     },
+    {
+      label: "messages→conversations",
+      sql:   `SELECT COUNT(*) FROM messages m
+              LEFT JOIN conversations c ON m.conversation_id = c.id
+              WHERE c.id IS NULL`,
+    },
   ];
 
   const violations: string[] = [];
@@ -971,25 +972,25 @@ async function t28_referential_integrity_baseline() {
     if (n > 0) violations.push(`${label}: ${n} orphans`);
   }
 
-  // Also verify all 3 FK constraints are actually defined in the DB catalogue.
+  // Verify all 4 FK constraints are registered in the DB catalogue.
   const constraintCount = parseInt2(psql(`
     SELECT COUNT(DISTINCT rc.constraint_name)
     FROM information_schema.referential_constraints rc
     JOIN information_schema.key_column_usage kcu
       ON rc.constraint_name = kcu.constraint_name
-    WHERE kcu.table_name IN ('agents', 'memory_entries', 'timeline_events')
+    WHERE kcu.table_name IN ('agents', 'memory_entries', 'timeline_events', 'messages')
       AND kcu.table_schema = 'public'
   `).trim());
 
   record({
     id: "T28", category: "Data Integrity", latencyMs: Date.now() - start,
     scenario: "Comprehensive FK integrity check — all child rows reference valid parents, constraints defined",
-    expected: "0 orphans across 3 FK relationships; 3 FK constraints defined in catalogue",
+    expected: "0 orphans across 4 FK relationships; 4 FK constraints defined in catalogue",
     actual:   violations.length === 0
       ? `All FK references valid; ${constraintCount} FK constraints in catalogue`
       : violations.join(", "),
-    verdict:  violations.length === 0 && constraintCount >= 3 ? "PASS" : "FAIL",
-    notes:    "Run after any bulk operation or migration. conversations/messages tables absent from DB — schema/index.ts export omission documented.",
+    verdict:  violations.length === 0 && constraintCount >= 4 ? "PASS" : "FAIL",
+    notes:    "Covers all 4 FK paths: agents→ventures, memory→ventures, timeline→ventures, messages→conversations.",
   });
 }
 
@@ -1010,7 +1011,7 @@ async function run() {
     ["PG / Transaction Fundamentals",  [t01_explicit_rollback, t02_error_triggers_rollback, t03_savepoint_partial_rollback, t04_terminate_backend_mid_txn]],
     ["App / Multi-step Atomicity",      [t05_agent_completion_timeline_atomic, t06_agent_step1_commits_immediately, t07_blueprint_use_atomic, t08_blueprint_step1_fk_violation]],
     ["Schema / Migration Safety",       [t09_push_idempotent, t10_add_column_with_default, t11_drop_column_backward_compat, t12_notnull_no_default_rejected, t13_enum_constraint_enforced]],
-    ["DB / FK & Cascade",               [t14_fk_violation_on_insert, t15_cascade_venture_to_agents, t16_cascade_venture_to_memory, t17_cascade_venture_to_timeline, t18_agent_delete_no_timeline_cascade, t19_blueprint_delete_no_cascade]],
+    ["DB / FK & Cascade",               [t14_fk_violation_on_insert, t15_cascade_venture_to_agents, t16_cascade_venture_to_memory, t17_cascade_venture_to_timeline, t18_agent_delete_no_timeline_cascade, t19_cascade_conversation_to_messages]],
     ["Interrupted Write",               [t20_crash_between_step1_and_step2, t21_crash_venture_before_agent, t22_session_upsert_idempotent]],
     ["Concurrent Write Safety",         [t23_concurrent_inserts_non_unique, t24_sequential_updates_no_corruption, t25_on_conflict_do_nothing]],
     ["Data Integrity Baseline",         [t26_no_orphaned_agents, t27_no_null_venture_id, t28_referential_integrity_baseline]],

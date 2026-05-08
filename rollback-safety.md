@@ -19,8 +19,8 @@
 | FK cascade behaviour | **Safe** | All 4 ON DELETE CASCADE paths confirmed |
 | Interrupted write recovery | **Safe** | Boot recovery corrects 'running' → 'error' |
 | Concurrent write safety | **Safe** | No corruption; last-writer-wins semantics |
-| Referential integrity baseline | **Clean** | 0 orphans across all 3 active FK paths |
-| conversations/messages tables | **Gap** | Schema files exist but not exported from index.ts — tables never created |
+| Referential integrity baseline | **Clean** | 0 orphans across all 4 active FK paths |
+| conversations/messages tables | **Fixed** | Exports added to schema/index.ts; `drizzle-kit push` created both tables |
 
 ---
 
@@ -105,7 +105,7 @@ The `SELECT` for `updatedBlueprint` runs outside the transaction so it reads the
 | T16 | DB / Cascade | DELETE venture → memory_entries `ON DELETE CASCADE` | COUNT 1 → 0 | before=1, after=0 | **PASS** | memory_entries.venture_id FK |
 | T17 | DB / Cascade | DELETE venture → timeline_events `ON DELETE CASCADE` | COUNT 1 → 0 | before=1, after=0 | **PASS** | timeline_events.venture_id FK |
 | T18 | DB / No Cascade | DELETE agent — timeline_events NOT deleted (no FK timeline→agents) | timeline persists | timeline exists=true | **PASS** | **Intentional:** timeline is an immutable audit log |
-| T19 | DB / No Cascade | Blueprints have no FK dependents — derived agents decouple on creation | FK refs to blueprints = 0 | FK refs = 0 | **PASS** | Agents fully decouple from blueprints post-creation |
+| T19 | DB / Cascade | DELETE conversation → messages `ON DELETE CASCADE` | COUNT 1 → 0 | before=1, after=0 | **PASS** | `messages.conversation_id → conversations.id` with CASCADE. Tables created after GAP-01 fix. |
 | T20 | Interrupted Write | Crash between step 1 (→running) and step 2 (→completed) → boot recovery | after recovery = 'error' | step1=running, recovered=error | **PASS** | Boot query: `UPDATE agents SET status='error' WHERE status='running'` |
 | T21 | Interrupted Write | Crash after venture INSERT, before agent INSERT — no orphan | venture exists, agent absent | ventureExists=1, agentCount=0 | **PASS** | FK is child→parent; parent without children is valid |
 | T22 | Interrupted Write | Session upsert `ON CONFLICT DO UPDATE` — double insert → 1 row | COUNT = 1 | COUNT = 1 | **PASS** | Auth session store is idempotent |
@@ -114,25 +114,17 @@ The `SELECT` for `updatedBlueprint` runs outside the transaction so it reads the
 | T25 | Concurrent Write | `ON CONFLICT DO NOTHING` — duplicate silent, no exception | COUNT = 1 | COUNT = 1 | **PASS** | Safe for upsert paths that don't need create-vs-skip signal |
 | T26 | Data Integrity | No orphaned agents — all `venture_id` references a live venture | orphan COUNT = 0 | orphan COUNT = 0 | **PASS** | Verified against seed data + any test residue |
 | T27 | Data Integrity | `agents.venture_id` is NOT NULL on every row | NULL COUNT = 0 | NULL COUNT = 0 | **PASS** | NOT NULL defined in schema and DB |
-| T28 | Data Integrity | Comprehensive FK integrity — all child rows reference valid parents | 0 orphans, ≥3 FK constraints | All FK refs valid; 3 FK constraints | **PASS** | Run after any bulk operation or migration |
+| T28 | Data Integrity | Comprehensive FK integrity check — all child rows reference valid parents, constraints defined | 0 orphans, ≥4 FK constraints | All FK refs valid; 4 FK constraints | **PASS** | Covers all 4 FK paths: agents→ventures, memory→ventures, timeline→ventures, messages→conversations |
 
 ---
 
 ## Known Gaps & Accepted Risks
 
-### GAP-01 — `conversations` / `messages` tables never created (schema omission)
+### ~~GAP-01~~ — `conversations` / `messages` tables — **RESOLVED**
 
-**Severity:** Medium  
-**Impact:** The `conversations` and `messages` Drizzle schema files exist (`lib/db/src/schema/conversations.ts`, `lib/db/src/schema/messages.ts`) but are **not exported from `lib/db/src/schema/index.ts`**. Because `drizzle-kit push` reads only what is exported from the index, these two tables have never been created in the database.
-
-**Rollback risk:** Zero for now (no routes reference them), but any future code that imports these tables from `@workspace/db` will get a runtime "relation does not exist" error in production.
-
-**Fix:** Add to `lib/db/src/schema/index.ts`:
-```typescript
-export * from "./conversations";
-export * from "./messages";
-```
-Then run `pnpm --filter @workspace/db run push`. The push is safe because the tables do not yet exist (no data to lose, no existing rows to break).
+**Was:** Schema files existed but were not exported from `lib/db/src/schema/index.ts`, so `drizzle-kit push` never created the tables.  
+**Fix applied:** Added `export * from "./conversations"` and `export * from "./messages"` to `lib/db/src/schema/index.ts` and re-ran `pnpm --filter @workspace/db run push`. Both tables now exist in the DB with the correct FK constraint (`messages.conversation_id → conversations.id ON DELETE CASCADE`).  
+**Verified by:** T19 (conversation→messages cascade) and T28 (4-FK integrity baseline) — both PASS.
 
 ---
 
