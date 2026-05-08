@@ -81,7 +81,7 @@ function PublishBlueprintDialog({ onClose }: { onClose: () => void }) {
   const createBlueprint = useCreateBlueprint();
 
   const form = useForm<CreateForm>({
-    resolver: zodResolver(createSchema),
+    resolver: zodResolver(createSchema as any),
     defaultValues: { title: "", description: "", category: "strategy", author: "", tags: "" },
   });
 
@@ -419,10 +419,10 @@ export default function Blueprints() {
                       <span className="text-primary/60">↑</span>
                       {bp.usageCount} uses
                     </span>
-                    {bp.rating > 0 && (
+                    {(bp.rating ?? 0) > 0 && (
                       <span className="flex items-center gap-0.5">
                         <span className="text-amber-400">★</span>
-                        {bp.rating.toFixed(1)}
+                        {(bp.rating ?? 0).toFixed(1)}
                       </span>
                     )}
                   </div>

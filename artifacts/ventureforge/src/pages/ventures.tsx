@@ -64,7 +64,7 @@ function CreateVentureDialog({ onClose }: { onClose: () => void }) {
   const createVenture = useCreateVenture();
 
   const form = useForm<CreateForm>({
-    resolver: zodResolver(createSchema),
+    resolver: zodResolver(createSchema as any),
     defaultValues: { name: "", description: "", stage: "ideation", industry: "", targetMarket: "" },
   });
 

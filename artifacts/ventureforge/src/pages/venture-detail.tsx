@@ -8,6 +8,10 @@ import {
   useListTimelineEvents,
   useUpdateVenture,
   getGetVentureQueryKey,
+  getGetVentureActivityQueryKey,
+  getListAgentsQueryKey,
+  getListMemoryEntriesQueryKey,
+  getListTimelineEventsQueryKey,
   getGetDashboardQueryKey,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -51,22 +55,22 @@ export default function VentureDetail() {
   const qc = useQueryClient();
 
   const { data: venture, isLoading } = useGetVenture(id, {
-    query: { enabled: isValidId },
+    query: { enabled: isValidId, queryKey: getGetVentureQueryKey(id) },
   });
   const { data: agents } = useListAgents(
     { ventureId: id },
-    { query: { enabled: isValidId } },
+    { query: { enabled: isValidId, queryKey: getListAgentsQueryKey({ ventureId: id }) } },
   );
   const { data: memory } = useListMemoryEntries(
     { ventureId: id },
-    { query: { enabled: isValidId } },
+    { query: { enabled: isValidId, queryKey: getListMemoryEntriesQueryKey({ ventureId: id }) } },
   );
   const { data: timeline } = useListTimelineEvents(
     { ventureId: id },
-    { query: { enabled: isValidId } },
+    { query: { enabled: isValidId, queryKey: getListTimelineEventsQueryKey({ ventureId: id }) } },
   );
   const { data: activity } = useGetVentureActivity(id, {
-    query: { enabled: isValidId },
+    query: { enabled: isValidId, queryKey: getGetVentureActivityQueryKey(id) },
   });
 
   const updateVenture = useUpdateVenture();

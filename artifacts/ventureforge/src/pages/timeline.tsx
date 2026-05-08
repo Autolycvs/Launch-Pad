@@ -73,13 +73,13 @@ function CreateEventDialog({ onClose }: { onClose: () => void }) {
   const { data: ventures } = useListVentures();
 
   const form = useForm<CreateForm>({
-    resolver: zodResolver(createSchema),
+    resolver: zodResolver(createSchema as any),
     defaultValues: { title: "", description: "", eventType: "note" },
   });
 
   const onSubmit = (values: CreateForm) => {
     createEvent.mutate(
-      { data: { ...values, occurredAt: new Date().toISOString() as unknown as Date } },
+      { data: { ...values, occurredAt: new Date().toISOString() } },
       {
         onSuccess: () => {
           qc.invalidateQueries({ queryKey: getListTimelineEventsQueryKey() });

@@ -58,7 +58,7 @@ function CreateMemoryDialog({ onClose }: { onClose: () => void }) {
   const { data: ventures } = useListVentures();
 
   const form = useForm<CreateForm>({
-    resolver: zodResolver(createSchema),
+    resolver: zodResolver(createSchema as any),
     defaultValues: { title: "", content: "", tags: "", source: "manual" },
   });
 

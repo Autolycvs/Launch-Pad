@@ -64,7 +64,7 @@ function CreateAgentDialog({ onClose }: { onClose: () => void }) {
   const { data: ventures } = useListVentures();
 
   const form = useForm<CreateForm>({
-    resolver: zodResolver(createSchema),
+    resolver: zodResolver(createSchema as any),
     defaultValues: { name: "", type: "strategy", description: "" },
   });
 

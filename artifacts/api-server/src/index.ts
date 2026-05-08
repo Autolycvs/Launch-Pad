@@ -15,6 +15,21 @@ if (Number.isNaN(port) || port <= 0) {
   throw new Error(`Invalid PORT value: "${rawPort}"`);
 }
 
+if (!process.env["AI_INTEGRATIONS_OPENAI_BASE_URL"]) {
+  logger.warn(
+    "AI_INTEGRATIONS_OPENAI_BASE_URL is not set. Agent runs will attempt to reach api.openai.com " +
+    "and will fail unless a real OpenAI API key is also provided. " +
+    "In Replit: add the OpenAI AI Integration to this project.",
+  );
+}
+
+if (!process.env["AI_INTEGRATIONS_OPENAI_API_KEY"]) {
+  logger.warn(
+    "AI_INTEGRATIONS_OPENAI_API_KEY is not set. Agent runs will use the 'placeholder' key and " +
+    "will fail with HTTP 401. In Replit: add the OpenAI AI Integration to this project.",
+  );
+}
+
 app.listen(port, (err) => {
   if (err) {
     logger.error({ err }, "Error listening on port");
