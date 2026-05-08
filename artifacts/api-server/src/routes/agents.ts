@@ -17,6 +17,13 @@ import {
 } from "@workspace/api-zod";
 import OpenAI from "openai";
 import { stripNulls } from "../lib/strip-nulls";
+import {
+  withOpenAIRetry,
+  OpenAICircuitOpenError,
+  circuitState,
+  recordSuccess,
+  recordFailure,
+} from "../lib/openai-circuit";
 
 const openai = new OpenAI({
   baseURL: process.env.AI_INTEGRATIONS_OPENAI_BASE_URL,
@@ -27,15 +34,23 @@ const openai = new OpenAI({
 const OPENAI_TIMEOUT_MS = 90_000;
 
 /**
- * Classifies an OpenAI SDK error into an HTTP status + user-readable message.
+ * Classifies an error from the OpenAI layer (SDK errors, circuit-breaker
+ * open, timeouts) into an HTTP status code + user-readable message.
  *
- * Rate limit (429)       → 429  with retry hint
- * Auth / key issues      → 503  so ops is alerted (client shouldn't retry)
- * OpenAI server errors   → 503  transient upstream issue
- * Timeout / abort        → 504  gateway timeout
- * Everything else        → 500
+ * Rate limit (429)            → 429  with retry hint
+ * Circuit breaker OPEN        → 503  with retryAfter seconds
+ * Auth / key misconfigured    → 503  so ops is alerted
+ * OpenAI server errors (5xx)  → 503  transient upstream
+ * Timeout / abort             → 504  gateway timeout
+ * Everything else             → 500
  */
 function classifyOpenAIError(err: unknown): { status: number; message: string } {
+  if (err instanceof OpenAICircuitOpenError) {
+    return {
+      status: 503,
+      message: err.message, // already user-readable with retryAfterSeconds
+    };
+  }
   if (err instanceof OpenAI.APIError) {
     if (err.status === 429) {
       return {
@@ -258,7 +273,7 @@ router.delete("/agents/:id", async (req, res): Promise<void> => {
 });
 
 // ---------------------------------------------------------------------------
-// Non-streaming agent run
+// Non-streaming agent run  (circuit breaker + exponential-backoff retry)
 // ---------------------------------------------------------------------------
 router.post("/agents/:id/run", async (req, res): Promise<void> => {
   const params = RunAgentParams.safeParse({ id: Number(req.params.id) });
@@ -289,6 +304,17 @@ router.post("/agents/:id/run", async (req, res): Promise<void> => {
     return;
   }
 
+  // Fast-fail before touching DB if circuit is open.
+  {
+    const cs = circuitState();
+    if (cs.state === "OPEN") {
+      res.status(503).json({
+        error: `AI service circuit breaker is open. Too many recent failures. Retry in ${cs.retryAfterSeconds}s.`,
+      });
+      return;
+    }
+  }
+
   await db
     .update(agentsTable)
     .set({ status: "running", lastRunAt: new Date() })
@@ -297,16 +323,27 @@ router.post("/agents/:id/run", async (req, res): Promise<void> => {
   const startTime = Date.now();
   try {
     const systemPrompt = AGENT_SYSTEM_PROMPTS[agent.type] ?? AGENT_SYSTEM_PROMPTS.strategy;
-    const completion = await openai.chat.completions.create(
-      {
-        model: "gpt-5.2",
-        max_completion_tokens: 4096,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: parsed.data.prompt },
-        ],
-      },
-      { signal: AbortSignal.timeout(OPENAI_TIMEOUT_MS) },
+
+    /**
+     * withOpenAIRetry wraps the call with:
+     *  1. Circuit-breaker check (OPEN → immediate OpenAICircuitOpenError)
+     *  2. Up to 2 retries for 429 / transient 5xx with 1 s / 2 s backoff
+     *  3. Failure recording after each error (5 failures → OPEN circuit)
+     */
+    const completion = await withOpenAIRetry(
+      () =>
+        openai.chat.completions.create(
+          {
+            model: "gpt-5.2",
+            max_completion_tokens: 4096,
+            messages: [
+              { role: "system", content: systemPrompt },
+              { role: "user", content: parsed.data.prompt },
+            ],
+          },
+          { signal: AbortSignal.timeout(OPENAI_TIMEOUT_MS) },
+        ),
+      req.log,
     );
 
     const output = completion.choices[0]?.message?.content ?? "No output generated.";
@@ -344,13 +381,17 @@ router.post("/agents/:id/run", async (req, res): Promise<void> => {
     }
 
     const { status, message } = classifyOpenAIError(err);
-    req.log.error({ err, agentId: agent.id }, "Agent run failed");
+    req.log.error({ err, agentId: agent.id, circuitState: circuitState() }, "Agent run failed");
     res.status(status).json({ error: message });
   }
 });
 
 // ---------------------------------------------------------------------------
-// Streaming SSE agent run
+// Streaming SSE agent run  (circuit breaker check + failure recording)
+//
+// For SSE, we check the circuit BEFORE sending headers so we can return a
+// clean JSON 503 if it's open.  We don't retry mid-stream because we've
+// already flushed the SSE handshake to the client.
 // ---------------------------------------------------------------------------
 router.post("/agents/:id/run/stream", async (req, res): Promise<void> => {
   const params = RunAgentParams.safeParse({ id: Number(req.params.id) });
@@ -379,6 +420,17 @@ router.post("/agents/:id/run/stream", async (req, res): Promise<void> => {
   if (agent.status === "running") {
     res.status(409).json({ error: "Agent is already running" });
     return;
+  }
+
+  // Circuit-breaker check BEFORE headers are flushed — allows clean JSON 503.
+  {
+    const cs = circuitState();
+    if (cs.state === "OPEN") {
+      res.status(503).json({
+        error: `AI service circuit breaker is open. Too many recent failures. Retry in ${cs.retryAfterSeconds}s.`,
+      });
+      return;
+    }
   }
 
   res.setHeader("Content-Type", "text/event-stream");
@@ -438,6 +490,9 @@ router.post("/agents/:id/run/stream", async (req, res): Promise<void> => {
 
     const duration = Date.now() - startTime;
 
+    // Successful stream — record success to close/keep circuit healthy.
+    recordSuccess();
+
     await db
       .update(agentsTable)
       .set({ status: "completed", lastOutput: fullOutput, lastRunAt: new Date() })
@@ -460,14 +515,16 @@ router.post("/agents/:id/run/stream", async (req, res): Promise<void> => {
 
     if (isAbort && !timedOut) {
       // Client disconnected voluntarily (user clicked "Cancel").
+      // Not a service failure — do not record against the circuit.
       await db.update(agentsTable).set({ status: "idle" }).where(eq(agentsTable.id, agent.id));
       if (!clientDisconnected) {
         sendEvent({ cancelled: true });
         res.end();
       }
     } else if (timedOut) {
-      // Server-side timeout: OpenAI did not respond in time.
-      req.log.warn({ agentId: agent.id }, "Agent stream timed out");
+      // Server-side 90 s timeout — counts as a circuit failure.
+      recordFailure(err);
+      req.log.warn({ agentId: agent.id, circuitState: circuitState() }, "Agent stream timed out");
       try {
         await db.update(agentsTable).set({ status: "error" }).where(eq(agentsTable.id, agent.id));
       } catch (dbErr) {
@@ -480,9 +537,10 @@ router.post("/agents/:id/run/stream", async (req, res): Promise<void> => {
         res.end();
       }
     } else {
-      // All other errors: classify and surface to client.
+      // All other errors: classify, record failure, surface to client.
+      recordFailure(err);
       const { message } = classifyOpenAIError(err);
-      req.log.error({ err, agentId: agent.id }, "Agent stream failed");
+      req.log.error({ err, agentId: agent.id, circuitState: circuitState() }, "Agent stream failed");
       try {
         await db.update(agentsTable).set({ status: "error" }).where(eq(agentsTable.id, agent.id));
       } catch (dbErr) {

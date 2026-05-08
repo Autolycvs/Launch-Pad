@@ -173,6 +173,7 @@ export interface UpdateAgentBody {
 }
 
 export interface RunAgentBody {
+  /** @minLength 1 */
   prompt: string;
 }
 

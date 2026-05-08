@@ -817,6 +817,7 @@ components:
       properties:
         prompt:
           type: string
+          minLength: 1
       required: [prompt]
 
     AgentRunResult:

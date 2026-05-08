@@ -309,7 +309,7 @@ export const RunAgentParams = zod.object({
 });
 
 export const RunAgentBody = zod.object({
-  prompt: zod.string(),
+  prompt: zod.string().min(1),
 });
 
 export const RunAgentResponse = zod.object({

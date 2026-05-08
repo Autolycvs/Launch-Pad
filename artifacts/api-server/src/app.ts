@@ -121,13 +121,25 @@ app.use("/api", router);
 app.use((err: unknown, req: Request, res: Response, _next: NextFunction): void => {
   req.log.error({ err }, "Unhandled error");
   if (!res.headersSent) {
+    /**
+     * body-parser / express.json() attaches a numeric `.status` (typically 400)
+     * and `.type = 'entity.parse.failed'` to SyntaxErrors from malformed JSON.
+     * Forward that status rather than collapsing every error into 500.
+     */
+    const errObj = err as Record<string, unknown> | undefined;
+    const httpStatus =
+      typeof errObj?.status === "number" && errObj.status >= 400 && errObj.status < 600
+        ? errObj.status
+        : 500;
+
     const clientMessage =
       process.env.NODE_ENV === "production"
-        ? "Internal server error"
+        ? httpStatus === 500 ? "Internal server error" : String(errObj?.message ?? "Bad request")
         : err instanceof Error
           ? err.message
           : "Internal server error";
-    res.status(500).json({ error: clientMessage });
+
+    res.status(httpStatus).json({ error: clientMessage });
   }
 });
 
