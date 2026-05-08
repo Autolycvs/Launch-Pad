@@ -1,8 +1,15 @@
 import { useState } from "react";
+import { useLocation } from "wouter";
 import {
   useListBlueprints,
   useCreateBlueprint,
+  useUseBlueprint,
+  useListVentures,
   getListBlueprintsQueryKey,
+  getListAgentsQueryKey,
+  getGetSwarmStatusQueryKey,
+  getListTimelineEventsQueryKey,
+  getGetDashboardQueryKey,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent } from "@/components/ui/card";
@@ -49,6 +56,15 @@ const categoryLabels: Record<string, string> = {
   micro_venture: "Micro Venture",
 };
 
+const categoryToAgentType: Record<string, string> = {
+  strategy: "Strategy Agent",
+  gtm: "Strategy Agent",
+  ops: "Ops Agent",
+  market_testing: "Market Testing Agent",
+  narrative: "Strategy Agent",
+  micro_venture: "Strategy Agent",
+};
+
 const createSchema = z.object({
   title: z.string().min(1, "Title is required"),
   description: z.string().optional(),
@@ -76,6 +92,7 @@ function PublishBlueprintDialog({ onClose }: { onClose: () => void }) {
       {
         onSuccess: () => {
           qc.invalidateQueries({ queryKey: getListBlueprintsQueryKey() });
+          qc.invalidateQueries({ queryKey: getGetDashboardQueryKey() });
           toast({ title: "Blueprint published", description: "Your blueprint is live in the marketplace." });
           onClose();
         },
@@ -174,8 +191,151 @@ function PublishBlueprintDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
+type BlueprintItem = {
+  id: number;
+  title: string;
+  description?: string;
+  category: string;
+  author: string;
+  tags?: string[];
+  usageCount: number;
+  rating: number;
+  createdAt: string | Date;
+};
+
+function UseBlueprintDialog({
+  blueprint,
+  onClose,
+}: {
+  blueprint: BlueprintItem;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [, navigate] = useLocation();
+  const { data: ventures } = useListVentures();
+  const useBlueprint = useUseBlueprint();
+  const [selectedVentureId, setSelectedVentureId] = useState<number | null>(null);
+
+  const agentTypeName = categoryToAgentType[blueprint.category] ?? "Strategy Agent";
+
+  const handleDeploy = () => {
+    if (!selectedVentureId) return;
+
+    useBlueprint.mutate(
+      { id: blueprint.id, data: { ventureId: selectedVentureId } },
+      {
+        onSuccess: (result) => {
+          qc.invalidateQueries({ queryKey: getListBlueprintsQueryKey() });
+          qc.invalidateQueries({ queryKey: getListAgentsQueryKey() });
+          qc.invalidateQueries({ queryKey: getGetSwarmStatusQueryKey() });
+          qc.invalidateQueries({ queryKey: getListTimelineEventsQueryKey() });
+          qc.invalidateQueries({ queryKey: getGetDashboardQueryKey() });
+          const ventureName = ventures?.find((v) => v.id === selectedVentureId)?.name ?? "your venture";
+          toast({
+            title: "Agent deployed",
+            description: `"${result.agent.name}" is now live in the Agent Swarm for ${ventureName}.`,
+          });
+          onClose();
+          navigate("/agents");
+        },
+        onError: (err: unknown) => {
+          const msg = (err as { message?: string })?.message ?? "Failed to deploy agent.";
+          toast({ title: "Error", description: msg, variant: "destructive" });
+        },
+      },
+    );
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className={`p-4 rounded-xl border ${categoryColors[blueprint.category] ?? "border-border"} bg-opacity-10`}>
+        <div className="flex items-start justify-between gap-3 mb-2">
+          <h3 className="font-semibold text-sm leading-snug">{blueprint.title}</h3>
+          <span className={`text-xs px-1.5 py-0.5 rounded border flex-shrink-0 capitalize ${categoryColors[blueprint.category] ?? ""}`}>
+            {categoryLabels[blueprint.category] ?? blueprint.category}
+          </span>
+        </div>
+        {blueprint.description && (
+          <p className="text-xs text-muted-foreground leading-relaxed">{blueprint.description}</p>
+        )}
+        {blueprint.tags && blueprint.tags.length > 0 && (
+          <div className="flex gap-1 mt-2 flex-wrap">
+            {blueprint.tags.map((t: string) => (
+              <span key={t} className="text-xs bg-primary/10 text-primary/80 px-1.5 py-0.5 rounded">{t}</span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="space-y-2">
+        <div className="flex items-start gap-2 text-sm">
+          <div className="w-5 h-5 rounded-full bg-primary/20 flex items-center justify-center text-primary text-xs font-bold mt-0.5 flex-shrink-0">1</div>
+          <div>
+            <p className="font-medium">Agent type determined</p>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              A <span className="text-primary font-medium">{agentTypeName}</span> will be deployed, pre-configured with this blueprint's strategy.
+            </p>
+          </div>
+        </div>
+        <div className="flex items-start gap-2 text-sm">
+          <div className="w-5 h-5 rounded-full bg-primary/20 flex items-center justify-center text-primary text-xs font-bold mt-0.5 flex-shrink-0">2</div>
+          <div className="flex-1">
+            <p className="font-medium mb-1.5">Select a venture to deploy to</p>
+            <Select onValueChange={(v) => setSelectedVentureId(Number(v))}>
+              <SelectTrigger data-testid="select-use-blueprint-venture">
+                <SelectValue placeholder="Choose venture..." />
+              </SelectTrigger>
+              <SelectContent>
+                {ventures?.length === 0 ? (
+                  <SelectItem value="none" disabled>No ventures — create one first</SelectItem>
+                ) : (
+                  ventures?.map((v) => (
+                    <SelectItem key={v.id} value={String(v.id)}>
+                      <span className="flex items-center gap-2">
+                        {v.name}
+                        <span className="text-xs text-muted-foreground capitalize">({v.stage})</span>
+                      </span>
+                    </SelectItem>
+                  ))
+                )}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+        <div className="flex items-start gap-2 text-sm">
+          <div className="w-5 h-5 rounded-full bg-primary/20 flex items-center justify-center text-primary text-xs font-bold mt-0.5 flex-shrink-0">3</div>
+          <div>
+            <p className="font-medium">Agent ready to run</p>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              The agent will appear in the Agent Swarm, ready to receive your strategic prompts.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex justify-end gap-2 pt-1">
+        <Button variant="outline" onClick={onClose}>Cancel</Button>
+        <Button
+          onClick={handleDeploy}
+          disabled={!selectedVentureId || useBlueprint.isPending}
+          data-testid="button-confirm-use-blueprint"
+        >
+          {useBlueprint.isPending ? (
+            <span className="flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-current animate-pulse" />
+              Deploying...
+            </span>
+          ) : "Deploy Agent"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export default function Blueprints() {
-  const [open, setOpen] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [useTarget, setUseTarget] = useState<BlueprintItem | null>(null);
   const [filterCat, setFilterCat] = useState<string>("all");
   const { data: blueprints, isLoading } = useListBlueprints();
 
@@ -190,13 +350,13 @@ export default function Blueprints() {
           <h1 className="text-2xl font-bold tracking-tight">Blueprint Marketplace</h1>
           <p className="text-muted-foreground text-sm mt-1">Strategy blueprints for LLM-native founders</p>
         </div>
-        <Dialog open={open} onOpenChange={setOpen}>
+        <Dialog open={publishOpen} onOpenChange={setPublishOpen}>
           <DialogTrigger asChild>
             <Button data-testid="button-publish-new-blueprint">Publish Blueprint</Button>
           </DialogTrigger>
-          <DialogContent className="sm:max-w-lg">
+          <DialogContent className="sm:max-w-lg" key={publishOpen ? "open" : "closed"}>
             <DialogHeader><DialogTitle>Publish Blueprint</DialogTitle></DialogHeader>
-            <PublishBlueprintDialog onClose={() => setOpen(false)} />
+            <PublishBlueprintDialog onClose={() => setPublishOpen(false)} />
           </DialogContent>
         </Dialog>
       </div>
@@ -218,20 +378,24 @@ export default function Blueprints() {
 
       {isLoading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {[...Array(6)].map((_, i) => <Skeleton key={i} className="h-48 w-full" />)}
+          {[...Array(6)].map((_, i) => <Skeleton key={i} className="h-56 w-full" />)}
         </div>
       ) : filtered?.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-24 text-center">
           <div className="w-16 h-16 rounded-2xl bg-primary/10 flex items-center justify-center mb-4 text-2xl text-primary font-bold">B</div>
           <h3 className="text-lg font-semibold">No blueprints yet</h3>
           <p className="text-muted-foreground text-sm mt-1 max-w-xs">Publish the first strategy blueprint to the marketplace.</p>
-          <Button className="mt-4" onClick={() => setOpen(true)}>Publish First Blueprint</Button>
+          <Button className="mt-4" onClick={() => setPublishOpen(true)}>Publish First Blueprint</Button>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filtered?.map((bp) => (
-            <Card key={bp.id} className="border-border/60 bg-card group hover:bg-card/80 transition-colors" data-testid={`card-blueprint-${bp.id}`}>
-              <CardContent className="p-5 flex flex-col gap-3 h-full">
+            <Card
+              key={bp.id}
+              className="border-border/60 bg-card group hover:bg-card/80 transition-colors flex flex-col"
+              data-testid={`card-blueprint-${bp.id}`}
+            >
+              <CardContent className="p-5 flex flex-col gap-3 flex-1">
                 <div className="flex items-start justify-between gap-2">
                   <h3 className="font-semibold text-sm leading-snug">{bp.title}</h3>
                   <span className={`text-xs px-1.5 py-0.5 rounded border flex-shrink-0 ${categoryColors[bp.category] ?? ""}`}>
@@ -248,18 +412,48 @@ export default function Blueprints() {
                     ))}
                   </div>
                 )}
-                <div className="flex items-center justify-between pt-1 text-xs text-muted-foreground">
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
                   <span>by {bp.author}</span>
-                  <div className="flex items-center gap-2">
-                    <span>{bp.usageCount} uses</span>
-                    {bp.rating > 0 && <span>{bp.rating.toFixed(1)}</span>}
+                  <div className="flex items-center gap-3">
+                    <span className="flex items-center gap-1">
+                      <span className="text-primary/60">↑</span>
+                      {bp.usageCount} uses
+                    </span>
+                    {bp.rating > 0 && (
+                      <span className="flex items-center gap-0.5">
+                        <span className="text-amber-400">★</span>
+                        {bp.rating.toFixed(1)}
+                      </span>
+                    )}
                   </div>
                 </div>
+                <Button
+                  size="sm"
+                  className="w-full mt-1 text-xs"
+                  onClick={() => setUseTarget(bp as BlueprintItem)}
+                  data-testid={`button-use-blueprint-${bp.id}`}
+                >
+                  Use Blueprint
+                </Button>
               </CardContent>
             </Card>
           ))}
         </div>
       )}
+
+      <Dialog open={!!useTarget} onOpenChange={(o) => !o && setUseTarget(null)}>
+        <DialogContent className="sm:max-w-md" key={useTarget?.id ?? "none"}>
+          <DialogHeader>
+            <DialogTitle>Deploy from Blueprint</DialogTitle>
+          </DialogHeader>
+          {useTarget && (
+            <UseBlueprintDialog
+              blueprint={useTarget}
+              onClose={() => setUseTarget(null)}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

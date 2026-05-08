@@ -395,6 +395,15 @@ export interface CreateBlueprintBody {
   tags?: string[];
 }
 
+export interface UseBlueprintBody {
+  ventureId: number;
+}
+
+export interface UseBlueprintResponse {
+  agent: Agent;
+  blueprint: Blueprint;
+}
+
 export type ListAgentsParams = {
   ventureId?: number;
 };

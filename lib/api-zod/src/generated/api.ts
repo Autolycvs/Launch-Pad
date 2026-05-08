@@ -420,6 +420,17 @@ export const DeleteIntegrationParams = zod.object({
 });
 
 /**
+ * @summary Deploy an agent from a blueprint
+ */
+export const UseBlueprintParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UseBlueprintBody = zod.object({
+  ventureId: zod.number(),
+});
+
+/**
  * @summary List marketplace blueprints
  */
 export const ListBlueprintsResponseItem = zod.object({

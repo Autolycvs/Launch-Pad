@@ -440,6 +440,33 @@ paths:
         "204":
           description: Deleted
 
+  /blueprints/{id}/use:
+    post:
+      operationId: useBlueprint
+      tags: [blueprints]
+      summary: Deploy an agent from a blueprint
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UseBlueprintBody"
+      responses:
+        "201":
+          description: Deployed agent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UseBlueprintResponse"
+        "404":
+          description: Blueprint or venture not found
+
   /blueprints:
     get:
       operationId: listBlueprints
@@ -884,3 +911,19 @@ components:
           items:
             type: string
       required: [title, category, author]
+
+    UseBlueprintBody:
+      type: object
+      properties:
+        ventureId:
+          type: integer
+      required: [ventureId]
+
+    UseBlueprintResponse:
+      type: object
+      properties:
+        agent:
+          $ref: "#/components/schemas/Agent"
+        blueprint:
+          $ref: "#/components/schemas/Blueprint"
+      required: [agent, blueprint]

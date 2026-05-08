@@ -40,6 +40,8 @@ import type {
   UpdateAgentBody,
   UpdateIntegrationBody,
   UpdateVentureBody,
+  UseBlueprintBody,
+  UseBlueprintResponse,
   Venture,
 } from "./api.schemas";
 
@@ -2002,6 +2004,93 @@ export const useDeleteIntegration = <
   TContext
 > => {
   return useMutation(getDeleteIntegrationMutationOptions(options));
+};
+
+/**
+ * @summary Deploy an agent from a blueprint
+ */
+export const getUseBlueprintUrl = (id: number) => {
+  return `/api/blueprints/${id}/use`;
+};
+
+export const useBlueprint = async (
+  id: number,
+  useBlueprintBody: UseBlueprintBody,
+  options?: RequestInit,
+): Promise<UseBlueprintResponse> => {
+  return customFetch<UseBlueprintResponse>(getUseBlueprintUrl(id), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(useBlueprintBody),
+  });
+};
+
+export const getUseBlueprintMutationOptions = <
+  TError = ErrorType<void>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof useBlueprint>>,
+    TError,
+    { id: number; data: BodyType<UseBlueprintBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof useBlueprint>>,
+  TError,
+  { id: number; data: BodyType<UseBlueprintBody> },
+  TContext
+> => {
+  const mutationKey = ["useBlueprint"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof useBlueprint>>,
+    { id: number; data: BodyType<UseBlueprintBody> }
+  > = (props) => {
+    const { id, data } = props ?? {};
+
+    return useBlueprint(id, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type UseBlueprintMutationResult = NonNullable<
+  Awaited<ReturnType<typeof useBlueprint>>
+>;
+export type UseBlueprintMutationBody = BodyType<UseBlueprintBody>;
+export type UseBlueprintMutationError = ErrorType<void>;
+
+/**
+ * @summary Deploy an agent from a blueprint
+ */
+export const useUseBlueprint = <
+  TError = ErrorType<void>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof useBlueprint>>,
+    TError,
+    { id: number; data: BodyType<UseBlueprintBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof useBlueprint>>,
+  TError,
+  { id: number; data: BodyType<UseBlueprintBody> },
+  TContext
+> => {
+  return useMutation(getUseBlueprintMutationOptions(options));
 };
 
 /**
