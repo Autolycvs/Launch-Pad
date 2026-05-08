@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { eq, desc } from "drizzle-orm";
+import { eq, desc, or, isNull, inArray } from "drizzle-orm";
 import { db, agentsTable, timelineEventsTable, venturesTable } from "@workspace/db";
 import {
   CreateAgentBody,
@@ -33,14 +33,40 @@ const AGENT_SYSTEM_PROMPTS: Record<string, string> = {
 
 const router: IRouter = Router();
 
-router.get("/agents/swarm-status", async (_req, res): Promise<void> => {
-  const allAgents = await db.select().from(agentsTable);
+/** Returns all venture IDs accessible to the current user (owned + seed). */
+async function accessibleVentureIds(userId: string): Promise<number[]> {
+  const ventures = await db
+    .select({ id: venturesTable.id })
+    .from(venturesTable)
+    .where(or(eq(venturesTable.createdBy, userId), isNull(venturesTable.createdBy)));
+  return ventures.map((v) => v.id);
+}
+
+/** Checks whether a single venture is accessible to the user. */
+async function canAccessVenture(userId: string, ventureId: number): Promise<boolean> {
+  const [v] = await db
+    .select({ id: venturesTable.id, createdBy: venturesTable.createdBy })
+    .from(venturesTable)
+    .where(eq(venturesTable.id, ventureId));
+  if (!v) return false;
+  return v.createdBy === null || v.createdBy === userId;
+}
+
+router.get("/agents/swarm-status", async (req, res): Promise<void> => {
+  const userId = req.user!.id;
+  const ventureIds = await accessibleVentureIds(userId);
+
+  const allAgents =
+    ventureIds.length > 0
+      ? await db.select().from(agentsTable).where(inArray(agentsTable.ventureId, ventureIds))
+      : [];
 
   const byStatus = { idle: 0, running: 0, completed: 0, error: 0 };
   const byType: Record<string, number> = { strategy: 0, ops: 0, market_testing: 0 };
 
   for (const agent of allAgents) {
-    byStatus[agent.status as keyof typeof byStatus] = (byStatus[agent.status as keyof typeof byStatus] ?? 0) + 1;
+    byStatus[agent.status as keyof typeof byStatus] =
+      (byStatus[agent.status as keyof typeof byStatus] ?? 0) + 1;
     byType[agent.type] = (byType[agent.type] ?? 0) + 1;
   }
 
@@ -63,12 +89,32 @@ router.get("/agents", async (req, res): Promise<void> => {
     return;
   }
 
-  let dbQuery = db.select().from(agentsTable).$dynamic();
+  const userId = req.user!.id;
+
   if (query.data.ventureId) {
-    dbQuery = dbQuery.where(eq(agentsTable.ventureId, query.data.ventureId));
+    const ok = await canAccessVenture(userId, query.data.ventureId);
+    if (!ok) {
+      res.status(403).json({ error: "Forbidden" });
+      return;
+    }
+    const agents = await db
+      .select()
+      .from(agentsTable)
+      .where(eq(agentsTable.ventureId, query.data.ventureId))
+      .orderBy(desc(agentsTable.createdAt));
+    res.json(ListAgentsResponse.parse(stripNulls(agents)));
+    return;
   }
 
-  const agents = await dbQuery.orderBy(desc(agentsTable.createdAt));
+  const ventureIds = await accessibleVentureIds(userId);
+  const agents =
+    ventureIds.length > 0
+      ? await db
+          .select()
+          .from(agentsTable)
+          .where(inArray(agentsTable.ventureId, ventureIds))
+          .orderBy(desc(agentsTable.createdAt))
+      : [];
   res.json(ListAgentsResponse.parse(stripNulls(agents)));
 });
 
@@ -79,9 +125,10 @@ router.post("/agents", async (req, res): Promise<void> => {
     return;
   }
 
-  const [venture] = await db.select({ id: venturesTable.id }).from(venturesTable).where(eq(venturesTable.id, parsed.data.ventureId));
-  if (!venture) {
-    res.status(404).json({ error: "Venture not found" });
+  const userId = req.user!.id;
+  const ok = await canAccessVenture(userId, parsed.data.ventureId);
+  if (!ok) {
+    res.status(403).json({ error: "Forbidden" });
     return;
   }
 
@@ -95,11 +142,19 @@ router.get("/agents/:id", async (req, res): Promise<void> => {
     res.status(400).json({ error: params.error.message });
     return;
   }
+
   const [agent] = await db.select().from(agentsTable).where(eq(agentsTable.id, params.data.id));
   if (!agent) {
     res.status(404).json({ error: "Agent not found" });
     return;
   }
+
+  const ok = await canAccessVenture(req.user!.id, agent.ventureId);
+  if (!ok) {
+    res.status(403).json({ error: "Forbidden" });
+    return;
+  }
+
   res.json(GetAgentResponse.parse(stripNulls(agent)));
 });
 
@@ -114,11 +169,24 @@ router.put("/agents/:id", async (req, res): Promise<void> => {
     res.status(400).json({ error: parsed.error.message });
     return;
   }
-  const [agent] = await db.update(agentsTable).set(parsed.data).where(eq(agentsTable.id, params.data.id)).returning();
-  if (!agent) {
+
+  const [existing] = await db.select().from(agentsTable).where(eq(agentsTable.id, params.data.id));
+  if (!existing) {
     res.status(404).json({ error: "Agent not found" });
     return;
   }
+
+  const ok = await canAccessVenture(req.user!.id, existing.ventureId);
+  if (!ok) {
+    res.status(403).json({ error: "Forbidden" });
+    return;
+  }
+
+  const [agent] = await db
+    .update(agentsTable)
+    .set(parsed.data)
+    .where(eq(agentsTable.id, params.data.id))
+    .returning();
   res.json(UpdateAgentResponse.parse(stripNulls(agent)));
 });
 
@@ -128,11 +196,20 @@ router.delete("/agents/:id", async (req, res): Promise<void> => {
     res.status(400).json({ error: "Invalid agent id" });
     return;
   }
-  const [deleted] = await db.delete(agentsTable).where(eq(agentsTable.id, id)).returning({ id: agentsTable.id });
-  if (!deleted) {
+
+  const [existing] = await db.select().from(agentsTable).where(eq(agentsTable.id, id));
+  if (!existing) {
     res.status(404).json({ error: "Agent not found" });
     return;
   }
+
+  const ok = await canAccessVenture(req.user!.id, existing.ventureId);
+  if (!ok) {
+    res.status(403).json({ error: "Forbidden" });
+    return;
+  }
+
+  await db.delete(agentsTable).where(eq(agentsTable.id, id));
   res.sendStatus(204);
 });
 
@@ -153,12 +230,22 @@ router.post("/agents/:id/run", async (req, res): Promise<void> => {
     res.status(404).json({ error: "Agent not found" });
     return;
   }
+
+  const ok = await canAccessVenture(req.user!.id, agent.ventureId);
+  if (!ok) {
+    res.status(403).json({ error: "Forbidden" });
+    return;
+  }
+
   if (agent.status === "running") {
     res.status(409).json({ error: "Agent is already running" });
     return;
   }
 
-  await db.update(agentsTable).set({ status: "running", lastRunAt: new Date() }).where(eq(agentsTable.id, agent.id));
+  await db
+    .update(agentsTable)
+    .set({ status: "running", lastRunAt: new Date() })
+    .where(eq(agentsTable.id, agent.id));
 
   const startTime = Date.now();
   try {
@@ -220,6 +307,13 @@ router.post("/agents/:id/run/stream", async (req, res): Promise<void> => {
     res.status(404).json({ error: "Agent not found" });
     return;
   }
+
+  const ok = await canAccessVenture(req.user!.id, agent.ventureId);
+  if (!ok) {
+    res.status(403).json({ error: "Forbidden" });
+    return;
+  }
+
   if (agent.status === "running") {
     res.status(409).json({ error: "Agent is already running" });
     return;
@@ -242,7 +336,10 @@ router.post("/agents/:id/run/stream", async (req, res): Promise<void> => {
     abort.abort();
   });
 
-  await db.update(agentsTable).set({ status: "running", lastRunAt: new Date() }).where(eq(agentsTable.id, agent.id));
+  await db
+    .update(agentsTable)
+    .set({ status: "running", lastRunAt: new Date() })
+    .where(eq(agentsTable.id, agent.id));
 
   const startTime = Date.now();
   let fullOutput = "";

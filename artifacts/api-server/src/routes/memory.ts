@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
-import { eq, desc, ilike, or } from "drizzle-orm";
-import { db, memoryEntriesTable } from "@workspace/db";
+import { eq, desc, ilike, or, isNull, inArray } from "drizzle-orm";
+import { db, memoryEntriesTable, venturesTable } from "@workspace/db";
 import {
   CreateMemoryEntryBody,
   DeleteMemoryEntryParams,
@@ -11,6 +11,23 @@ import { stripNulls } from "../lib/strip-nulls";
 
 const router: IRouter = Router();
 
+async function accessibleVentureIds(userId: string): Promise<number[]> {
+  const ventures = await db
+    .select({ id: venturesTable.id })
+    .from(venturesTable)
+    .where(or(eq(venturesTable.createdBy, userId), isNull(venturesTable.createdBy)));
+  return ventures.map((v) => v.id);
+}
+
+async function canAccessVenture(userId: string, ventureId: number): Promise<boolean> {
+  const [v] = await db
+    .select({ createdBy: venturesTable.createdBy })
+    .from(venturesTable)
+    .where(eq(venturesTable.id, ventureId));
+  if (!v) return false;
+  return v.createdBy === null || v.createdBy === userId;
+}
+
 router.get("/memory", async (req, res): Promise<void> => {
   const query = ListMemoryEntriesQueryParams.safeParse(req.query);
   if (!query.success) {
@@ -18,11 +35,46 @@ router.get("/memory", async (req, res): Promise<void> => {
     return;
   }
 
-  let dbQuery = db.select().from(memoryEntriesTable).$dynamic();
+  const userId = req.user!.id;
 
   if (query.data.ventureId) {
-    dbQuery = dbQuery.where(eq(memoryEntriesTable.ventureId, query.data.ventureId));
+    const ok = await canAccessVenture(userId, query.data.ventureId);
+    if (!ok) {
+      res.status(403).json({ error: "Forbidden" });
+      return;
+    }
+
+    let dbQuery = db
+      .select()
+      .from(memoryEntriesTable)
+      .where(eq(memoryEntriesTable.ventureId, query.data.ventureId))
+      .$dynamic();
+
+    if (query.data.search) {
+      dbQuery = dbQuery.where(
+        or(
+          ilike(memoryEntriesTable.title, `%${query.data.search}%`),
+          ilike(memoryEntriesTable.content, `%${query.data.search}%`),
+        ),
+      );
+    }
+
+    const entries = await dbQuery.orderBy(desc(memoryEntriesTable.createdAt));
+    res.json(ListMemoryEntriesResponse.parse(stripNulls(entries)));
+    return;
   }
+
+  const ventureIds = await accessibleVentureIds(userId);
+  if (ventureIds.length === 0) {
+    res.json(ListMemoryEntriesResponse.parse([]));
+    return;
+  }
+
+  let dbQuery = db
+    .select()
+    .from(memoryEntriesTable)
+    .where(inArray(memoryEntriesTable.ventureId, ventureIds))
+    .$dynamic();
 
   if (query.data.search) {
     dbQuery = dbQuery.where(
@@ -43,6 +95,13 @@ router.post("/memory", async (req, res): Promise<void> => {
     res.status(400).json({ error: parsed.error.message });
     return;
   }
+
+  const ok = await canAccessVenture(req.user!.id, parsed.data.ventureId);
+  if (!ok) {
+    res.status(403).json({ error: "Forbidden" });
+    return;
+  }
+
   const [entry] = await db.insert(memoryEntriesTable).values(parsed.data).returning();
   res.status(201).json(stripNulls(entry));
 });
@@ -53,11 +112,23 @@ router.delete("/memory/:id", async (req, res): Promise<void> => {
     res.status(400).json({ error: params.error.message });
     return;
   }
-  const [entry] = await db.delete(memoryEntriesTable).where(eq(memoryEntriesTable.id, params.data.id)).returning();
+
+  const [entry] = await db
+    .select()
+    .from(memoryEntriesTable)
+    .where(eq(memoryEntriesTable.id, params.data.id));
   if (!entry) {
     res.status(404).json({ error: "Memory entry not found" });
     return;
   }
+
+  const ok = await canAccessVenture(req.user!.id, entry.ventureId);
+  if (!ok) {
+    res.status(403).json({ error: "Forbidden" });
+    return;
+  }
+
+  await db.delete(memoryEntriesTable).where(eq(memoryEntriesTable.id, params.data.id));
   res.sendStatus(204);
 });
 
