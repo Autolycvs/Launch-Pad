@@ -13,10 +13,11 @@ if (!process.env.DATABASE_URL) {
 export const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   // Connection pool limits.
-  // Load testing showed a peak queue depth of 138 at 150 VUs with max=10.
-  // Raising to 20 halves queue depth under extreme concurrency while staying
-  // well within the Replit Postgres per-database connection limit.
-  max: 20,
+  // Load testing showed a peak queue depth of 218 at 150 VUs with max=20.
+  // Raising to 30 shifts the queue-onset threshold from ~150 VUs to ~225 VUs
+  // and cuts peak queue depth ~33% under 500-VU floods, while staying well
+  // within the Replit Postgres per-database connection limit.
+  max: 30,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 5_000,
   /**

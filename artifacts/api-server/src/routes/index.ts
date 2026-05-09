@@ -3,6 +3,7 @@ import { requireAuth } from "../middlewares/requireAuth";
 import healthRouter from "./health";
 import authRouter from "./auth";
 import dashboardRouter from "./dashboard";
+import initRouter from "./init";
 import venturesRouter from "./ventures";
 import agentsRouter from "./agents";
 import memoryRouter from "./memory";
@@ -18,6 +19,7 @@ router.use(authRouter);
 router.use(requireAuth);
 
 router.use(dashboardRouter);
+router.use(initRouter);
 router.use(venturesRouter);
 router.use(agentsRouter);
 router.use(memoryRouter);

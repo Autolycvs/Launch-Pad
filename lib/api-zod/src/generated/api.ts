@@ -126,6 +126,61 @@ export const GetDashboardResponse = zod.object({
 });
 
 /**
+ * @summary Aggregated page-load data — ventures, agents, and dashboard stats in one request
+ */
+export const GetInitDataResponse = zod.object({
+  dashboard: zod.object({
+    totalVentures: zod.number(),
+    activeAgents: zod.number(),
+    memoryEntries: zod.number(),
+    timelineEvents: zod.number(),
+    connectedIntegrations: zod.number(),
+    recentActivity: zod.array(
+      zod.object({
+        id: zod.number(),
+        type: zod.string(),
+        description: zod.string(),
+        createdAt: zod.coerce.date(),
+        ventureId: zod.number().optional(),
+        ventureName: zod.string().optional(),
+      }),
+    ),
+    venturesByStage: zod.array(
+      zod.object({
+        stage: zod.string(),
+        count: zod.number(),
+      }),
+    ),
+  }),
+  ventures: zod.array(
+    zod.object({
+      id: zod.number(),
+      name: zod.string(),
+      description: zod.string().optional(),
+      stage: zod.enum(["ideation", "validation", "mvp", "growth", "scale"]),
+      status: zod.enum(["active", "paused", "archived"]),
+      industry: zod.string().optional(),
+      targetMarket: zod.string().optional(),
+      createdAt: zod.coerce.date(),
+      updatedAt: zod.coerce.date(),
+    }),
+  ),
+  agents: zod.array(
+    zod.object({
+      id: zod.number(),
+      ventureId: zod.number(),
+      name: zod.string(),
+      type: zod.enum(["strategy", "ops", "market_testing"]),
+      status: zod.enum(["idle", "running", "completed", "error"]),
+      description: zod.string().optional(),
+      lastRunAt: zod.coerce.date().optional(),
+      lastOutput: zod.string().optional(),
+      createdAt: zod.coerce.date(),
+    }),
+  ),
+});
+
+/**
  * @summary List all ventures
  */
 export const ListVenturesResponseItem = zod.object({

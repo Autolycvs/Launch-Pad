@@ -33,6 +33,7 @@ import type {
   ErrorEnvelope,
   HandleBrowserLoginCallbackParams,
   HealthStatus,
+  InitData,
   Integration,
   ListAgentsParams,
   ListMemoryEntriesParams,
@@ -727,6 +728,79 @@ export function useGetDashboard<
   request?: SecondParameter<typeof customFetch>;
 }): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
   const queryOptions = getGetDashboardQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Aggregated page-load data — ventures, agents, and dashboard stats in one request
+ */
+export const getGetInitDataUrl = () => {
+  return `/api/init`;
+};
+
+export const getInitData = async (options?: RequestInit): Promise<InitData> => {
+  return customFetch<InitData>(getGetInitDataUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetInitDataQueryKey = () => {
+  return [`/api/init`] as const;
+};
+
+export const getGetInitDataQueryOptions = <
+  TData = Awaited<ReturnType<typeof getInitData>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getInitData>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetInitDataQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getInitData>>> = ({
+    signal,
+  }) => getInitData({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getInitData>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetInitDataQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getInitData>>
+>;
+export type GetInitDataQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Aggregated page-load data — ventures, agents, and dashboard stats in one request
+ */
+
+export function useGetInitData<
+  TData = Awaited<ReturnType<typeof getInitData>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getInitData>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetInitDataQueryOptions(options);
 
   const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
     queryKey: QueryKey;

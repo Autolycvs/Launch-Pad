@@ -63,6 +63,41 @@ export interface Venture {
   updatedAt: string;
 }
 
+export type AgentType = (typeof AgentType)[keyof typeof AgentType];
+
+export const AgentType = {
+  strategy: "strategy",
+  ops: "ops",
+  market_testing: "market_testing",
+} as const;
+
+export type AgentStatus = (typeof AgentStatus)[keyof typeof AgentStatus];
+
+export const AgentStatus = {
+  idle: "idle",
+  running: "running",
+  completed: "completed",
+  error: "error",
+} as const;
+
+export interface Agent {
+  id: number;
+  ventureId: number;
+  name: string;
+  type: AgentType;
+  status: AgentStatus;
+  description?: string;
+  lastRunAt?: string;
+  lastOutput?: string;
+  createdAt: string;
+}
+
+export interface InitData {
+  dashboard: DashboardSummary;
+  ventures: Venture[];
+  agents: Agent[];
+}
+
 export type CreateVentureBodyStage =
   (typeof CreateVentureBodyStage)[keyof typeof CreateVentureBodyStage];
 
@@ -109,35 +144,6 @@ export interface UpdateVentureBody {
   status?: UpdateVentureBodyStatus;
   industry?: string;
   targetMarket?: string;
-}
-
-export type AgentType = (typeof AgentType)[keyof typeof AgentType];
-
-export const AgentType = {
-  strategy: "strategy",
-  ops: "ops",
-  market_testing: "market_testing",
-} as const;
-
-export type AgentStatus = (typeof AgentStatus)[keyof typeof AgentStatus];
-
-export const AgentStatus = {
-  idle: "idle",
-  running: "running",
-  completed: "completed",
-  error: "error",
-} as const;
-
-export interface Agent {
-  id: number;
-  ventureId: number;
-  name: string;
-  type: AgentType;
-  status: AgentStatus;
-  description?: string;
-  lastRunAt?: string;
-  lastOutput?: string;
-  createdAt: string;
 }
 
 export type CreateAgentBodyType =

@@ -169,6 +169,19 @@ paths:
               schema:
                 $ref: "#/components/schemas/DashboardSummary"
 
+  /init:
+    get:
+      operationId: getInitData
+      tags: [dashboard]
+      summary: Aggregated page-load data — ventures, agents, and dashboard stats in one request
+      responses:
+        "200":
+          description: All page-load data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InitData"
+
   /ventures:
     get:
       operationId: listVentures
@@ -671,6 +684,21 @@ components:
         - connectedIntegrations
         - recentActivity
         - venturesByStage
+
+    InitData:
+      type: object
+      properties:
+        dashboard:
+          $ref: "#/components/schemas/DashboardSummary"
+        ventures:
+          type: array
+          items:
+            $ref: "#/components/schemas/Venture"
+        agents:
+          type: array
+          items:
+            $ref: "#/components/schemas/Agent"
+      required: [dashboard, ventures, agents]
 
     StageCount:
       type: object
