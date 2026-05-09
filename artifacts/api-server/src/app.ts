@@ -5,6 +5,7 @@ import pinoHttp from "pino-http";
 import { authMiddleware } from "./middlewares/authMiddleware";
 import router from "./routes";
 import { logger } from "./lib/logger";
+import { incInFlight, makeInflightDecrement } from "./lib/server-state";
 
 const app: Express = express();
 
@@ -45,15 +46,13 @@ app.use(
     serializers: {
       req(req) {
         return {
-          id: req.id,
+          id:     req.id,
           method: req.method,
-          url: req.url?.split("?")[0],
+          url:    req.url?.split("?")[0],
         };
       },
       res(res) {
-        return {
-          statusCode: res.statusCode,
-        };
+        return { statusCode: res.statusCode };
       },
     },
   }),
@@ -71,8 +70,40 @@ app.use(
   }),
 );
 app.use(cookieParser());
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+
+/**
+ * Body-parser limits.
+ *
+ * Default was 100 KB (express default).  Raised to 1 MB to allow users to
+ * store large memory entries (research notes, transcripts, etc.) without
+ * hitting unexpected 413s.  Requests beyond 1 MB are rejected immediately
+ * with a clear 413 before touching any DB connection.
+ *
+ * Body-parser errors (413, malformed JSON → 400) are forwarded to the global
+ * error handler, which reads the numeric `.status` from the error object and
+ * returns it verbatim so the client sees the correct HTTP status code.
+ */
+app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ extended: true, limit: "1mb" }));
+
+/**
+ * In-flight request counter.
+ *
+ * Increments on every incoming request and decrements on response finish or
+ * premature close.  Exposed via /api/healthz/metrics for real-time load
+ * monitoring and load-test observability.
+ *
+ * A one-shot decrement function (created by makeInflightDecrement) prevents
+ * double-decrements when both "finish" and "close" fire on the same response
+ * (which can happen for keep-alive connections under load).
+ */
+app.use((req: Request, res: Response, next: NextFunction): void => {
+  incInFlight();
+  const dec = makeInflightDecrement();
+  res.on("finish", dec);
+  res.on("close",  dec);
+  next();
+});
 
 /**
  * Request timeout guard.
@@ -89,7 +120,7 @@ app.use(express.urlencoded({ extended: true }));
 const REQUEST_TIMEOUT_MS = 25_000;
 
 app.use((req: Request, res: Response, next: NextFunction): void => {
-  if (req.path.endsWith("/stream")) {
+  if (req.path.endsWith("/stream") || req.path.includes("/sse")) {
     next();
     return;
   }
@@ -104,7 +135,7 @@ app.use((req: Request, res: Response, next: NextFunction): void => {
   }, REQUEST_TIMEOUT_MS);
 
   res.on("finish", () => clearTimeout(timer));
-  res.on("close", () => clearTimeout(timer));
+  res.on("close",  () => clearTimeout(timer));
   next();
 });
 
@@ -117,20 +148,25 @@ app.use("/api", router);
  * The full error (including stack) is recorded server-side via pino, but
  * only a generic message is returned to the client in production to avoid
  * leaking internal implementation details (DB query text, file paths, etc.).
+ *
+ * Handles body-parser errors explicitly:
+ *   - 400  entity.parse.failed — malformed JSON body
+ *   - 413  entity.too.large    — body exceeds the 1 MB limit
  */
 app.use((err: unknown, req: Request, res: Response, _next: NextFunction): void => {
   req.log.error({ err }, "Unhandled error");
   if (!res.headersSent) {
-    /**
-     * body-parser / express.json() attaches a numeric `.status` (typically 400)
-     * and `.type = 'entity.parse.failed'` to SyntaxErrors from malformed JSON.
-     * Forward that status rather than collapsing every error into 500.
-     */
     const errObj = err as Record<string, unknown> | undefined;
     const httpStatus =
       typeof errObj?.status === "number" && errObj.status >= 400 && errObj.status < 600
         ? errObj.status
         : 500;
+
+    // 413 Payload Too Large — give the client a human-readable message
+    if (httpStatus === 413) {
+      res.status(413).json({ error: "Request body too large. Maximum allowed size is 1 MB." });
+      return;
+    }
 
     const clientMessage =
       process.env.NODE_ENV === "production"

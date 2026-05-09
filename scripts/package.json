@@ -9,6 +9,7 @@
     "rollback-safety": "tsx ./src/rollback-safety.ts",
     "stress-test": "tsx ./src/stress-test.ts",
     "load-test": "tsx ./src/load-test.ts",
+    "full-stress": "tsx ./src/full-stress.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {
