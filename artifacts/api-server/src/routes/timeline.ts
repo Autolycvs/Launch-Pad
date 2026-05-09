@@ -1,5 +1,7 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, or, isNull, inArray } from "drizzle-orm";
+
+const LIST_LIMIT = 200;
 import { db, timelineEventsTable, venturesTable } from "@workspace/db";
 import {
   CreateTimelineEventBody,
@@ -10,11 +12,16 @@ import { stripNulls } from "../lib/strip-nulls";
 
 const router: IRouter = Router();
 
+/**
+ * Returns up to LIST_LIMIT venture IDs accessible to the current user.
+ * Capped to prevent unbounded IN (...) clauses under load.
+ */
 async function accessibleVentureIds(userId: string): Promise<number[]> {
   const ventures = await db
     .select({ id: venturesTable.id })
     .from(venturesTable)
-    .where(or(eq(venturesTable.createdBy, userId), isNull(venturesTable.createdBy)));
+    .where(or(eq(venturesTable.createdBy, userId), isNull(venturesTable.createdBy)))
+    .limit(LIST_LIMIT);
   return ventures.map((v) => v.id);
 }
 
@@ -46,7 +53,8 @@ router.get("/timeline", async (req, res): Promise<void> => {
       .select()
       .from(timelineEventsTable)
       .where(eq(timelineEventsTable.ventureId, query.data.ventureId))
-      .orderBy(desc(timelineEventsTable.occurredAt));
+      .orderBy(desc(timelineEventsTable.occurredAt))
+      .limit(LIST_LIMIT);
     res.json(ListTimelineEventsResponse.parse(stripNulls(events)));
     return;
   }
@@ -61,7 +69,8 @@ router.get("/timeline", async (req, res): Promise<void> => {
     .select()
     .from(timelineEventsTable)
     .where(inArray(timelineEventsTable.ventureId, ventureIds))
-    .orderBy(desc(timelineEventsTable.occurredAt));
+    .orderBy(desc(timelineEventsTable.occurredAt))
+    .limit(LIST_LIMIT);
   res.json(ListTimelineEventsResponse.parse(stripNulls(events)));
 });
 

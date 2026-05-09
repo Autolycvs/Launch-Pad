@@ -1,5 +1,7 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, ilike, or, isNull, inArray, and } from "drizzle-orm";
+
+const LIST_LIMIT = 200;
 import { db, memoryEntriesTable, venturesTable } from "@workspace/db";
 import {
   CreateMemoryEntryBody,
@@ -11,11 +13,16 @@ import { stripNulls } from "../lib/strip-nulls";
 
 const router: IRouter = Router();
 
+/**
+ * Returns up to LIST_LIMIT venture IDs accessible to the current user.
+ * Capped to prevent unbounded IN (...) clauses under load.
+ */
 async function accessibleVentureIds(userId: string): Promise<number[]> {
   const ventures = await db
     .select({ id: venturesTable.id })
     .from(venturesTable)
-    .where(or(eq(venturesTable.createdBy, userId), isNull(venturesTable.createdBy)));
+    .where(or(eq(venturesTable.createdBy, userId), isNull(venturesTable.createdBy)))
+    .limit(LIST_LIMIT);
   return ventures.map((v) => v.id);
 }
 
@@ -59,7 +66,7 @@ router.get("/memory", async (req, res): Promise<void> => {
       );
     }
 
-    const entries = await dbQuery.orderBy(desc(memoryEntriesTable.createdAt));
+    const entries = await dbQuery.orderBy(desc(memoryEntriesTable.createdAt)).limit(LIST_LIMIT);
     res.json(ListMemoryEntriesResponse.parse(stripNulls(entries)));
     return;
   }
@@ -85,7 +92,7 @@ router.get("/memory", async (req, res): Promise<void> => {
     );
   }
 
-  const entries = await dbQuery.orderBy(desc(memoryEntriesTable.createdAt));
+  const entries = await dbQuery.orderBy(desc(memoryEntriesTable.createdAt)).limit(LIST_LIMIT);
   res.json(ListMemoryEntriesResponse.parse(stripNulls(entries)));
 });
 

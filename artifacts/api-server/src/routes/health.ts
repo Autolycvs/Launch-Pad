@@ -21,4 +21,31 @@ router.get("/healthz", async (_req, res) => {
   }
 });
 
+/**
+ * Internal observability endpoint — intentionally not in the OpenAPI spec.
+ *
+ * Exposes Node.js heap stats and pg connection-pool counters so that load
+ * tests and monitoring scripts can detect memory growth and pool saturation
+ * without needing SSH or process-level access.
+ *
+ * Not behind requireAuth: the data is operational (no user data), and callers
+ * are internal tooling running in the same network.
+ */
+router.get("/healthz/metrics", (_req, res) => {
+  const mem = process.memoryUsage();
+  res.json({
+    memory: {
+      heapUsed: mem.heapUsed,
+      heapTotal: mem.heapTotal,
+      rss: mem.rss,
+    },
+    dbPool: {
+      total: pool.totalCount,
+      idle: pool.idleCount,
+      waiting: pool.waitingCount,
+    },
+    uptime: Math.floor(process.uptime()),
+  });
+});
+
 export default router;

@@ -8,6 +8,7 @@
     "failure-injection": "tsx ./src/failure-injection.ts",
     "rollback-safety": "tsx ./src/rollback-safety.ts",
     "stress-test": "tsx ./src/stress-test.ts",
+    "load-test": "tsx ./src/load-test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {

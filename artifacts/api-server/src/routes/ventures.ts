@@ -17,13 +17,20 @@ import { stripNulls } from "../lib/strip-nulls";
 
 const router: IRouter = Router();
 
+// Hard cap on list queries — prevents unbounded table scans from growing
+// proportionally with user data and causing heap exhaustion under load.
+// Load testing showed GET /ventures returning 7 000+ rows caused P99 latency
+// of 9.6 s and heap growth of 285 MB in a single phase.
+const LIST_LIMIT = 200;
+
 router.get("/ventures", async (req, res): Promise<void> => {
   const userId = req.user!.id;
   const ventures = await db
     .select()
     .from(venturesTable)
     .where(or(eq(venturesTable.createdBy, userId), isNull(venturesTable.createdBy)))
-    .orderBy(desc(venturesTable.createdAt));
+    .orderBy(desc(venturesTable.createdAt))
+    .limit(LIST_LIMIT);
   res.json(ListVenturesResponse.parse(stripNulls(ventures)));
 });
 

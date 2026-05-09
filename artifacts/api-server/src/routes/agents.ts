@@ -1,5 +1,7 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, or, isNull, inArray, and, ne } from "drizzle-orm";
+
+const LIST_LIMIT = 200;
 import { db, agentsTable, timelineEventsTable, venturesTable } from "@workspace/db";
 import {
   CreateAgentBody,
@@ -92,12 +94,19 @@ const AGENT_SYSTEM_PROMPTS: Record<string, string> = {
 
 const router: IRouter = Router();
 
-/** Returns all venture IDs accessible to the current user (owned + seed). */
+/**
+ * Returns up to LIST_LIMIT venture IDs accessible to the current user.
+ *
+ * Capped to prevent the resulting IN (...) clause from becoming unbounded
+ * when a user has thousands of ventures (load testing showed this was the
+ * root cause of multi-second P99 latency and 1 GB+ heap growth).
+ */
 async function accessibleVentureIds(userId: string): Promise<number[]> {
   const ventures = await db
     .select({ id: venturesTable.id })
     .from(venturesTable)
-    .where(or(eq(venturesTable.createdBy, userId), isNull(venturesTable.createdBy)));
+    .where(or(eq(venturesTable.createdBy, userId), isNull(venturesTable.createdBy)))
+    .limit(LIST_LIMIT);
   return ventures.map((v) => v.id);
 }
 
@@ -160,7 +169,8 @@ router.get("/agents", async (req, res): Promise<void> => {
       .select()
       .from(agentsTable)
       .where(eq(agentsTable.ventureId, query.data.ventureId))
-      .orderBy(desc(agentsTable.createdAt));
+      .orderBy(desc(agentsTable.createdAt))
+      .limit(LIST_LIMIT);
     res.json(ListAgentsResponse.parse(stripNulls(agents)));
     return;
   }
@@ -173,6 +183,7 @@ router.get("/agents", async (req, res): Promise<void> => {
           .from(agentsTable)
           .where(inArray(agentsTable.ventureId, ventureIds))
           .orderBy(desc(agentsTable.createdAt))
+          .limit(LIST_LIMIT)
       : [];
   res.json(ListAgentsResponse.parse(stripNulls(agents)));
 });

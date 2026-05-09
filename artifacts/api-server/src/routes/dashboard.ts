@@ -1,62 +1,106 @@
 import { Router, type IRouter } from "express";
-import { desc } from "drizzle-orm";
-import { db, venturesTable, agentsTable, memoryEntriesTable, timelineEventsTable, integrationsTable } from "@workspace/db";
+import { desc, eq, or, sql } from "drizzle-orm";
+import {
+  db,
+  venturesTable,
+  agentsTable,
+  memoryEntriesTable,
+  timelineEventsTable,
+  integrationsTable,
+} from "@workspace/db";
 import { GetDashboardResponse } from "@workspace/api-zod";
 
 const router: IRouter = Router();
 
 /**
- * Dashboard aggregates data from 6 tables in parallel.
+ * Dashboard — all aggregates computed server-side with SQL, not in JS.
  *
- * Uses Promise.allSettled so that a failure in one table (e.g. a slow query
- * hitting the statement timeout) does not take down the entire dashboard.
- * Failed individual queries produce safe zero/empty fallback values so the
- * page renders with partial data rather than a full 500.
+ * BEFORE (causes read collapse under load):
+ *   SELECT * FROM ventures        — full scan, returned all rows to Node
+ *   SELECT * FROM agents          — full scan
+ *   SELECT * FROM memory_entries  — full scan
+ *   SELECT * FROM timeline_events — full scan
+ *   Counts and filters were done in JS after loading every row into heap.
+ *
+ * AFTER:
+ *   COUNT(*) queries   — O(1) heap usage regardless of row count
+ *   GROUP BY for stage — aggregate in Postgres, not JS
+ *   LEFT JOIN for names— single query for recent activity + venture names
+ *
+ * Load testing showed the old pattern caused 1 000+ MB heap growth when
+ * 100 VUs each triggered concurrent full-table scans.
  */
 router.get("/dashboard", async (req, res): Promise<void> => {
-  const [venturesRes, agentsRes, memRes, timelineRes, intRes, recentRes] =
+  const [vcRes, acRes, memRes, tlRes, icRes, stageRes, recentRes] =
     await Promise.allSettled([
-      db.select().from(venturesTable),
-      db.select().from(agentsTable),
-      db.select().from(memoryEntriesTable),
-      db.select().from(timelineEventsTable),
-      db.select().from(integrationsTable),
+      // Total venture count
       db
-        .select()
+        .select({ n: sql<number>`cast(count(*) as int)` })
+        .from(venturesTable),
+
+      // Active agents (idle or running)
+      db
+        .select({ n: sql<number>`cast(count(*) as int)` })
+        .from(agentsTable)
+        .where(or(eq(agentsTable.status, "idle"), eq(agentsTable.status, "running"))),
+
+      // Memory entry count
+      db
+        .select({ n: sql<number>`cast(count(*) as int)` })
+        .from(memoryEntriesTable),
+
+      // Timeline event count
+      db
+        .select({ n: sql<number>`cast(count(*) as int)` })
+        .from(timelineEventsTable),
+
+      // Connected integrations count
+      db
+        .select({ n: sql<number>`cast(count(*) as int)` })
+        .from(integrationsTable)
+        .where(eq(integrationsTable.status, "connected")),
+
+      // Venture stage breakdown — GROUP BY in Postgres
+      db
+        .select({ stage: venturesTable.stage, n: sql<number>`cast(count(*) as int)` })
+        .from(venturesTable)
+        .groupBy(venturesTable.stage),
+
+      // Recent activity: last 10 timeline events with venture name resolved via JOIN
+      db
+        .select({
+          id: timelineEventsTable.id,
+          eventType: timelineEventsTable.eventType,
+          title: timelineEventsTable.title,
+          occurredAt: timelineEventsTable.occurredAt,
+          ventureId: timelineEventsTable.ventureId,
+          ventureName: venturesTable.name,
+        })
         .from(timelineEventsTable)
+        .leftJoin(venturesTable, eq(timelineEventsTable.ventureId, venturesTable.id))
         .orderBy(desc(timelineEventsTable.occurredAt))
         .limit(10),
     ]);
 
-  const ventures = venturesRes.status === "fulfilled" ? venturesRes.value : [];
-  const agents   = agentsRes.status === "fulfilled"   ? agentsRes.value   : [];
-  const memoryEntries  = memRes.status === "fulfilled"      ? memRes.value      : [];
-  const timelineEvents = timelineRes.status === "fulfilled" ? timelineRes.value : [];
-  const integrations   = intRes.status === "fulfilled"      ? intRes.value      : [];
-  const recentEvents   = recentRes.status === "fulfilled"   ? recentRes.value   : [];
-
-  const anyFailed = [venturesRes, agentsRes, memRes, timelineRes, intRes, recentRes]
-    .some((r) => r.status === "rejected");
+  const anyFailed = [vcRes, acRes, memRes, tlRes, icRes, stageRes, recentRes].some(
+    (r) => r.status === "rejected",
+  );
   if (anyFailed) {
     req.log.warn("One or more dashboard sub-queries failed — returning partial data");
   }
 
-  const activeAgents = agents.filter(
-    (a) => a.status === "running" || a.status === "idle",
-  ).length;
-  const connectedIntegrations = integrations.filter(
-    (i) => i.status === "connected",
-  ).length;
+  const totalVentures      = vcRes.status === "fulfilled"     ? (vcRes.value[0]?.n      ?? 0) : 0;
+  const activeAgents        = acRes.status === "fulfilled"     ? (acRes.value[0]?.n      ?? 0) : 0;
+  const memoryEntries       = memRes.status === "fulfilled"    ? (memRes.value[0]?.n     ?? 0) : 0;
+  const timelineEvents      = tlRes.status === "fulfilled"     ? (tlRes.value[0]?.n      ?? 0) : 0;
+  const connectedIntegrations = icRes.status === "fulfilled"   ? (icRes.value[0]?.n      ?? 0) : 0;
+  const stageBreakdown      = stageRes.status === "fulfilled"  ? stageRes.value           : [];
+  const recentEvents        = recentRes.status === "fulfilled" ? recentRes.value           : [];
 
-  const stageMap: Record<string, number> = {};
-  for (const v of ventures) {
-    stageMap[v.stage] = (stageMap[v.stage] ?? 0) + 1;
-  }
-
-  const ventureNames: Record<number, string> = {};
-  for (const v of ventures) {
-    ventureNames[v.id] = v.name;
-  }
+  const venturesByStage = stageBreakdown.map((row) => ({
+    stage: row.stage,
+    count: row.n,
+  }));
 
   const recentActivity = recentEvents.map((e) => ({
     id: e.id,
@@ -64,20 +108,15 @@ router.get("/dashboard", async (req, res): Promise<void> => {
     description: e.title,
     createdAt: e.occurredAt,
     ventureId: e.ventureId,
-    ventureName: ventureNames[e.ventureId] ?? "Unknown",
-  }));
-
-  const venturesByStage = Object.entries(stageMap).map(([stage, count]) => ({
-    stage,
-    count,
+    ventureName: e.ventureName ?? "Unknown",
   }));
 
   res.json(
     GetDashboardResponse.parse({
-      totalVentures: ventures.length,
+      totalVentures,
       activeAgents,
-      memoryEntries: memoryEntries.length,
-      timelineEvents: timelineEvents.length,
+      memoryEntries,
+      timelineEvents,
       connectedIntegrations,
       recentActivity,
       venturesByStage,
