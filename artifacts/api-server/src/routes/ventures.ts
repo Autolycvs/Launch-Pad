@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { eq, desc, or, isNull } from "drizzle-orm";
+import { eq, desc, or, isNull, and } from "drizzle-orm";
 import { db, venturesTable, timelineEventsTable } from "@workspace/db";
 import {
   CreateVentureBody,
@@ -100,17 +100,37 @@ router.delete("/ventures/:id", async (req, res): Promise<void> => {
     return;
   }
   const userId = req.user!.id;
-  const [existing] = await db.select().from(venturesTable).where(eq(venturesTable.id, params.data.id));
+
+  // Atomic delete: collapse the separate SELECT→check→DELETE into a single
+  // statement so that concurrent deletes cannot both pass the existence check
+  // and both return 204 for the same resource.
+  // WHERE covers both access conditions: seed rows (created_by IS NULL) and
+  // owned rows (created_by = userId).
+  const [deleted] = await db
+    .delete(venturesTable)
+    .where(
+      and(
+        eq(venturesTable.id, params.data.id),
+        or(isNull(venturesTable.createdBy), eq(venturesTable.createdBy, userId)),
+      ),
+    )
+    .returning({ id: venturesTable.id, createdBy: venturesTable.createdBy });
+
+  if (deleted) {
+    res.sendStatus(204);
+    return;
+  }
+
+  // Nothing was deleted — determine why: not found, or forbidden.
+  const [existing] = await db
+    .select({ createdBy: venturesTable.createdBy })
+    .from(venturesTable)
+    .where(eq(venturesTable.id, params.data.id));
   if (!existing) {
     res.status(404).json({ error: "Venture not found" });
     return;
   }
-  if (existing.createdBy !== null && existing.createdBy !== userId) {
-    res.status(403).json({ error: "Forbidden" });
-    return;
-  }
-  await db.delete(venturesTable).where(eq(venturesTable.id, params.data.id));
-  res.sendStatus(204);
+  res.status(403).json({ error: "Forbidden" });
 });
 
 router.get("/ventures/:id/activity", async (req, res): Promise<void> => {

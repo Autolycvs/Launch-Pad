@@ -25,16 +25,10 @@ router.post("/integrations", async (req, res): Promise<void> => {
     return;
   }
 
-  const [existing] = await db
-    .select({ id: integrationsTable.id })
-    .from(integrationsTable)
-    .where(eq(integrationsTable.provider, parsed.data.provider));
-
-  if (existing) {
-    res.status(409).json({ error: `Integration for provider "${parsed.data.provider}" already exists. Use PUT to update it.` });
-    return;
-  }
-
+  // Atomic insert: onConflictDoNothing() collapses the separate SELECT→INSERT
+  // TOCTOU gap into a single statement.  If a concurrent request inserts the
+  // same provider between our check and our insert, PostgreSQL silently ignores
+  // the second insert and returns 0 rows, which we surface as a 409.
   const [integration] = await db
     .insert(integrationsTable)
     .values({
@@ -42,7 +36,13 @@ router.post("/integrations", async (req, res): Promise<void> => {
       status: "connected",
       connectedAt: new Date(),
     })
+    .onConflictDoNothing()
     .returning();
+
+  if (!integration) {
+    res.status(409).json({ error: `Integration for provider "${parsed.data.provider}" already exists. Use PUT to update it.` });
+    return;
+  }
 
   res.status(201).json(stripNulls(integration));
 });

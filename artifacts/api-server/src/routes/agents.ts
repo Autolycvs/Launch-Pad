@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { eq, desc, or, isNull, inArray } from "drizzle-orm";
+import { eq, desc, or, isNull, inArray, and, ne } from "drizzle-orm";
 import { db, agentsTable, timelineEventsTable, venturesTable } from "@workspace/db";
 import {
   CreateAgentBody,
@@ -256,7 +256,10 @@ router.delete("/agents/:id", async (req, res): Promise<void> => {
     return;
   }
 
-  const [existing] = await db.select().from(agentsTable).where(eq(agentsTable.id, id));
+  const [existing] = await db
+    .select({ id: agentsTable.id, ventureId: agentsTable.ventureId })
+    .from(agentsTable)
+    .where(eq(agentsTable.id, id));
   if (!existing) {
     res.status(404).json({ error: "Agent not found" });
     return;
@@ -268,7 +271,17 @@ router.delete("/agents/:id", async (req, res): Promise<void> => {
     return;
   }
 
-  await db.delete(agentsTable).where(eq(agentsTable.id, id));
+  // Atomic delete: RETURNING detects a concurrent delete that won the race.
+  const [deleted] = await db
+    .delete(agentsTable)
+    .where(eq(agentsTable.id, id))
+    .returning({ id: agentsTable.id });
+
+  if (!deleted) {
+    res.status(404).json({ error: "Agent not found" });
+    return;
+  }
+
   res.sendStatus(204);
 });
 
@@ -315,10 +328,21 @@ router.post("/agents/:id/run", async (req, res): Promise<void> => {
     }
   }
 
-  await db
+  // Atomic claim: only ONE concurrent request can win this UPDATE.
+  // The SELECT above is a non-atomic fast-path check — two requests can both
+  // read status='idle' before either reaches this UPDATE.  By adding
+  // `AND status != 'running'` to the WHERE clause, PostgreSQL's row-level lock
+  // ensures exactly one request flips the status; the other gets 0 rows back.
+  const claimed = await db
     .update(agentsTable)
     .set({ status: "running", lastRunAt: new Date() })
-    .where(eq(agentsTable.id, agent.id));
+    .where(and(eq(agentsTable.id, agent.id), ne(agentsTable.status, "running")))
+    .returning({ id: agentsTable.id });
+
+  if (claimed.length === 0) {
+    res.status(409).json({ error: "Agent is already running" });
+    return;
+  }
 
   const startTime = Date.now();
   try {
@@ -443,6 +467,21 @@ router.post("/agents/:id/run/stream", async (req, res): Promise<void> => {
     }
   }
 
+  // Atomic claim BEFORE flushHeaders() so we can still return a clean JSON 409
+  // if another concurrent request already won the race and set status='running'.
+  // Once SSE headers are flushed the response type is locked to text/event-stream
+  // and a JSON error body is no longer possible.
+  const claimedStream = await db
+    .update(agentsTable)
+    .set({ status: "running", lastRunAt: new Date() })
+    .where(and(eq(agentsTable.id, agent.id), ne(agentsTable.status, "running")))
+    .returning({ id: agentsTable.id });
+
+  if (claimedStream.length === 0) {
+    res.status(409).json({ error: "Agent is already running" });
+    return;
+  }
+
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
@@ -466,11 +505,6 @@ router.post("/agents/:id/run/stream", async (req, res): Promise<void> => {
 
   // The combined signal aborts when either fires.
   const combinedSignal = AbortSignal.any([clientAbort.signal, serverTimeout]);
-
-  await db
-    .update(agentsTable)
-    .set({ status: "running", lastRunAt: new Date() })
-    .where(eq(agentsTable.id, agent.id));
 
   const startTime = Date.now();
   let fullOutput = "";

@@ -22,7 +22,7 @@ export const integrationStatusEnum = pgEnum("integration_status", [
 export const integrationsTable = pgTable("integrations", {
   id: serial("id").primaryKey(),
   name: text("name").notNull(),
-  provider: integrationProviderEnum("provider").notNull(),
+  provider: integrationProviderEnum("provider").notNull().unique(),
   status: integrationStatusEnum("status").notNull().default("disconnected"),
   description: text("description"),
   webhookUrl: text("webhook_url"),

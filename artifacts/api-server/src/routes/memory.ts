@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { eq, desc, ilike, or, isNull, inArray } from "drizzle-orm";
+import { eq, desc, ilike, or, isNull, inArray, and } from "drizzle-orm";
 import { db, memoryEntriesTable, venturesTable } from "@workspace/db";
 import {
   CreateMemoryEntryBody,
@@ -113,8 +113,12 @@ router.delete("/memory/:id", async (req, res): Promise<void> => {
     return;
   }
 
+  const userId = req.user!.id;
+
+  // Fetch entry to get its ventureId for the access check — unavoidable SELECT
+  // because the access check lives on the parent venture, not the entry itself.
   const [entry] = await db
-    .select()
+    .select({ id: memoryEntriesTable.id, ventureId: memoryEntriesTable.ventureId })
     .from(memoryEntriesTable)
     .where(eq(memoryEntriesTable.id, params.data.id));
   if (!entry) {
@@ -122,13 +126,25 @@ router.delete("/memory/:id", async (req, res): Promise<void> => {
     return;
   }
 
-  const ok = await canAccessVenture(req.user!.id, entry.ventureId);
+  const ok = await canAccessVenture(userId, entry.ventureId);
   if (!ok) {
     res.status(403).json({ error: "Forbidden" });
     return;
   }
 
-  await db.delete(memoryEntriesTable).where(eq(memoryEntriesTable.id, params.data.id));
+  // Atomic delete: RETURNING lets us detect whether the row was already gone
+  // (deleted by a concurrent request between the SELECT above and this DELETE).
+  const [deleted] = await db
+    .delete(memoryEntriesTable)
+    .where(eq(memoryEntriesTable.id, params.data.id))
+    .returning({ id: memoryEntriesTable.id });
+
+  if (!deleted) {
+    // Row vanished in the race window — treat as already deleted (idempotent).
+    res.status(404).json({ error: "Memory entry not found" });
+    return;
+  }
+
   res.sendStatus(204);
 });
 
